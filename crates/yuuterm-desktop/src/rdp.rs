@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::BTreeMap, sync::OnceLock};
 use windows::{
     Win32::{
-        Foundation::{HMODULE, HWND, RECT},
+        Foundation::{HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM},
         System::{
             Com::{
                 DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS, IDispatch,
@@ -19,7 +19,11 @@ use windows::{
             Ole::{DISPID_PROPERTYPUT, OleInitialize, OleUninitialize},
             Variant::{VARIANT, VariantClear, VariantToString},
         },
-        UI::{Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
+        UI::{
+            Input::KeyboardAndMouse::SetFocus,
+            Shell::{DefSubclassProc, SetWindowSubclass},
+            WindowsAndMessaging::*,
+        },
     },
     core::{GUID, HRESULT, IUnknown, Interface, Result, s, w},
 };
@@ -186,6 +190,37 @@ fn clip_siblings(parent: HWND) {
     }
 }
 
+/// Tao answers every WM_SETCURSOR in its client area with its own arrow, also
+/// when the pointer is over a child window, and the control then sets the remote
+/// pointer again: measured 215 switches between the two in 10 s of movement, seen
+/// as a second pointer trailing the local one. Over a control host the parent
+/// leaves the pointer to the control.
+unsafe extern "system" fn parent_cursor(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_SETCURSOR && over_control(hwnd, HWND(wparam.0 as *mut _)) {
+        return LRESULT(1);
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+fn over_control(parent: HWND, mut window: HWND) -> bool {
+    let mut class = [0u16; 16];
+    while !window.is_invalid() && window != parent {
+        let len = unsafe { GetClassNameW(window, &mut class) } as usize;
+        if String::from_utf16_lossy(&class[..len]) == "AtlAxWin" {
+            return true;
+        }
+        window = unsafe { GetParent(window) }.unwrap_or_default();
+    }
+    false
+}
+
 /// Creates the ATL host child window and returns the control's IDispatch.
 pub(crate) fn create_control(
     parent: HWND,
@@ -194,6 +229,9 @@ pub(crate) fn create_control(
 ) -> std::result::Result<(HWND, IDispatch), String> {
     let module = atl()?;
     clip_siblings(parent);
+    unsafe {
+        let _ = SetWindowSubclass(parent, Some(parent_cursor), 1, 0);
+    }
     let style = WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_TABSTOP;
     let hwnd = unsafe {
         CreateWindowExW(
