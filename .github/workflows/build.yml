@@ -54,6 +54,12 @@ jobs:
             target/x11-cache
             target/x11-sources
           key: ${{ runner.os }}-x11-${{ hashFiles('scripts/x11-runtime.json') }}
+      # The Rust cache restores all of target/, including packages of an earlier
+      # version that would otherwise end up in this release.
+      - name: Remove restored packaging output
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: Remove-Item -Recurse -Force -ErrorAction SilentlyContinue target/distribution, target/portable-staging, target/release/bundle, target/third-party
       - name: Build unsigned release
         if: github.event_name != 'pull_request'
         shell: pwsh
