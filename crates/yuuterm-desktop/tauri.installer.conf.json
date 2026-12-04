@@ -24,6 +24,7 @@
       },
       "nsis": {
         "installMode": "currentUser",
+        "template": "windows/installer.nsi",
         "installerHooks": "windows/installer-hooks.nsh",
         "languages": [
           "English"
