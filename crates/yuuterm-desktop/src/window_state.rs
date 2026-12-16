@@ -61,7 +61,56 @@ pub fn restore(window: &WebviewWindow, geometry: &Geometry) {
     // second call is exact.
     let _ = window.set_size(wanted);
     let _ = window.set_size(wanted);
-    let on_screen = window.available_monitors().is_ok_and(|monitors| {
+    if on_screen(window, geometry) {
+        let _ = window.set_position(PhysicalPosition::new(geometry.x, geometry.y));
+    }
+    if geometry.maximized {
+        let _ = window.maximize();
+    }
+}
+
+pub fn restore_normal_position(window: &WebviewWindow, geometry: &Geometry) {
+    use windows::Win32::{
+        Foundation::{HWND, RECT},
+        UI::WindowsAndMessaging::{
+            GetWindowPlacement, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+            SetWindowPlacement, SystemParametersInfoW, WINDOWPLACEMENT,
+        },
+    };
+    if !geometry.maximized || !on_screen(window, geometry) {
+        return;
+    }
+    let Ok(hwnd) = window.hwnd() else { return };
+    let hwnd = HWND(hwnd.0);
+    let mut placement = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    let mut work = RECT::default();
+    unsafe {
+        if GetWindowPlacement(hwnd, &mut placement).is_err()
+            || SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some((&raw mut work).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_err()
+        {
+            return;
+        }
+        let normal = &mut placement.rcNormalPosition;
+        let (width, height) = (normal.right - normal.left, normal.bottom - normal.top);
+        normal.left = geometry.x - work.left;
+        normal.top = geometry.y - work.top;
+        normal.right = normal.left + width;
+        normal.bottom = normal.top + height;
+        let _ = SetWindowPlacement(hwnd, &placement);
+    }
+}
+
+fn on_screen(window: &WebviewWindow, geometry: &Geometry) -> bool {
+    window.available_monitors().is_ok_and(|monitors| {
         monitors.iter().any(|m| {
             let (p, s) = (m.position(), m.size());
             // The title bar area must be reachable: its left part inside a monitor.
@@ -70,13 +119,7 @@ pub fn restore(window: &WebviewWindow, geometry: &Geometry) {
                 && geometry.y >= p.y
                 && geometry.y < p.y + s.height as i32 - 50
         })
-    });
-    if on_screen {
-        let _ = window.set_position(PhysicalPosition::new(geometry.x, geometry.y));
-    }
-    if geometry.maximized {
-        let _ = window.maximize();
-    }
+    })
 }
 
 /// The last normal (not maximized, not minimized) geometry, written at most once
@@ -86,16 +129,24 @@ pub struct Tracker {
     written: Mutex<Instant>,
 }
 
-impl Default for Tracker {
-    fn default() -> Self {
+impl Tracker {
+    pub fn new(window: &WebviewWindow, restored: Option<Geometry>) -> Self {
+        let seed = restored.or_else(|| {
+            let (size, position) = (window.inner_size().ok()?, window.outer_position().ok()?);
+            Some(Geometry {
+                width: size.width,
+                height: size.height,
+                x: position.x,
+                y: position.y,
+                maximized: false,
+            })
+        });
         Self {
-            last: Mutex::new(None),
+            last: Mutex::new(seed.filter(plausible)),
             written: Mutex::new(Instant::now()),
         }
     }
-}
 
-impl Tracker {
     pub fn update(&self, window: &WebviewWindow, flush: bool) {
         if window.is_minimized().unwrap_or(false) {
             return;
