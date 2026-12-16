@@ -2299,8 +2299,9 @@ fn main() {
             if let Some(geometry) = &geometry {
                 window_state::restore(&window, geometry);
                 window.show()?;
+                window_state::restore_normal_position(&window, geometry);
             }
-            app.manage(window_state::Tracker::default());
+            app.manage(window_state::Tracker::new(&window, geometry));
             single_instance::publish(&mut lease, &window)?;
             app.manage(lease);
             Ok(())
