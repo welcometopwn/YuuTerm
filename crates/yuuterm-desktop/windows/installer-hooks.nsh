@@ -1,4 +1,4 @@
-; @tauri-apps/cli 2.12.3 includes hooks after utils.nsh. Replace its running-app
+; installer.nsi includes hooks after process.nsh. Replace its running-app
 ; macro: the upstream silent/passive path can call RmShutdown(RmForceShutdown).
 ; Never force-close an SSH terminal or an editor/log workflow during maintenance.
 !ifmacrondef CheckIfAppIsRunning
