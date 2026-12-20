@@ -119,6 +119,8 @@ try {
     $sentinels = @("$install/user-owned.txt", "$local/recovery.txt", "$roaming/preferences.txt")
     foreach ($path in $sentinels) { [IO.File]::WriteAllText($path, 'fixture-preserved-data') }
     Check ((Run-Package $setup @('/S', '/NS', "/D=$install")) -eq 0) 'same-version reinstallation succeeds after normal close'
+    Check ((Run-Package $setup @('/P', '/UPDATE', '/NS', "/WAITPID=$pidBefore")) -eq 0) 'passive update restores the previous installation directory'
+    Check ((Get-FileHash $installedApp).Hash -eq $sourceHash) 'passive update preserves the expected application'
     foreach ($path in $sentinels) { Check ([IO.File]::ReadAllText($path) -eq 'fixture-preserved-data') 'reinstallation preserves fixture-owned extra data' }
     Check ((Run-Package $uninstaller @('/S', "_?=$install")) -eq 0) 'silent uninstallation succeeds after normal close'
     # The NSIS uninstaller executes a temporary copy; allow its cleanup to settle.
@@ -145,7 +147,7 @@ try {
     # exact fixture value, after checking ownership and the absence of children.
     if ((Test-Path $manufacturerKey) -and -not (Test-Path $key)) {
         $remembered = Get-Item -LiteralPath $manufacturerKey
-        if ($remembered.GetValue('') -eq $install -and $remembered.GetValueNames().Count -eq 1 -and $remembered.SubKeyCount -eq 0) {
+        if ($remembered.GetValue('') -eq $install -and @($remembered.GetValueNames() | Where-Object { $_ -notin @("", "Installer Language") }).Count -eq 0 -and $remembered.SubKeyCount -eq 0) {
             Remove-Item -LiteralPath $manufacturerKey
         }
     }

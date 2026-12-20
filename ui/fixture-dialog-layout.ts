@@ -1,10 +1,22 @@
-// Wide Settings and session-editor layouts in the native window: cards side by
-// side and no horizontal scrolling in any section. The run ends with one dialog open for the capture.
+import { invoke } from "@tauri-apps/api/core";
+import { themes } from "./themes";
 export async function checkDialogLayout(
   until: (f: () => boolean | Promise<boolean>, name: string) => Promise<void>,
   keepOpen: "settings" | "session",
 ) {
   const pause = () => new Promise((r) => setTimeout(r, 80));
+  const input = (field: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const still = async (name: string) => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await invoke("capture_still", { name });
+    await new Promise((resolve) => setTimeout(resolve, 450));
+  };
   const dialog = () => document.querySelector<HTMLElement>("dialog[open]");
   const fits = () => {
     const d = dialog();
@@ -20,38 +32,175 @@ export async function checkDialogLayout(
     "Settings open",
   );
   await until(() => {
-    const cards = document.querySelectorAll(
-      "#settings-panel-appearance > .settings-card",
-    );
+    const nav = document.querySelector(".settings-sidebar");
+    const choices = document.querySelectorAll(".theme-choices button");
     return (
-      cards.length === 3 &&
-      Math.abs(box(cards[0]).top - box(cards[1]).top) < 2 &&
-      box(cards[1]).left > box(cards[0]).right &&
-      box(cards[2]).top > box(cards[0]).bottom
+      !!nav &&
+      choices.length === 4 &&
+      box(nav).right <= box(choices[0]).left &&
+      box(choices[3]).top === box(choices[0]).top &&
+      document.querySelectorAll(".theme-colors code").length === 4 &&
+      box(document.querySelector(".terminal-preview")).bottom <=
+        box(choices[0]).top &&
+      box(document.querySelector(".terminal-defaults")).bottom <=
+        box(document.querySelector(".preferences > .dialog-actions")).top
     );
-  }, "Settings show the appearance cards side by side and the preview below");
+  }, "Sidebar, four color palettes and the terminal preview fit above the footer");
+  const toggle = document.querySelector<HTMLButtonElement>(
+    ".palette-heading button",
+  )!;
+  const cards = () => [
+    ...document.querySelectorAll<HTMLButtonElement>(".theme-choices button"),
+  ];
+  const selected = () =>
+    cards().find((card) => card.getAttribute("aria-pressed") === "true")
+      ?.dataset.theme;
+  const key = (el: Element, key: string) =>
+    el.dispatchEvent(
+      new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+    );
+  const palettes = cards();
+  palettes[1].click();
+  await until(
+    () =>
+      selected() === "catppuccin-mocha" &&
+      document.querySelector(".preview-caption span")?.textContent ===
+        "Catppuccin Mocha",
+    "Palette selection updates the terminal preview",
+  );
+  toggle.click();
+  await until(() => {
+    const choices = cards();
+    return (
+      toggle.getAttribute("aria-expanded") === "true" &&
+      choices.length === themes.length &&
+      themes.every((t) =>
+        choices.some(
+          (c) =>
+            c.dataset.theme === t.id &&
+            c.querySelector("code") &&
+            c.textContent?.includes(t.label),
+        ),
+      ) &&
+      choices.every(
+        (c) =>
+          c.scrollWidth <= c.clientWidth + 1 &&
+          box(c).bottom <=
+            box(document.querySelector(".preferences > .dialog-actions")).top,
+      )
+    );
+  }, "The expanded gallery shows a terminal card for every theme above the footer");
+  if (keepOpen === "settings") await still("theme-gallery");
+  const gallery = cards();
+  const bounds = box(gallery.at(-1));
+  const longest = gallery.find(
+    (c) => c.dataset.theme === "catppuccin-macchiato",
+  )!;
+  longest.click();
+  await until(
+    () =>
+      selected() === longest.dataset.theme &&
+      box(gallery.at(-1)).bottom === bounds.bottom,
+    "A long theme name and its selection marker fit without moving the card rows",
+  );
+  gallery[1].click();
+  await pause();
+  gallery[1].focus();
+  key(gallery[1], "ArrowDown");
+  await until(
+    () =>
+      document.activeElement === gallery[5] &&
+      selected() === "catppuccin-mocha",
+    "ArrowDown moves one row without changing the selected theme",
+  );
+  key(gallery[5], "End");
+  const last = gallery.at(-1)!;
+  await until(
+    () => document.activeElement === last,
+    "End focuses the final theme",
+  );
+  last.click();
+  await until(
+    () =>
+      selected() === last.dataset.theme &&
+      cards().length === themes.length &&
+      document.querySelector(".preview-caption span")?.textContent ===
+        themes.find((t) => t.id === last.dataset.theme)?.label,
+    "Selecting a gallery theme updates the live preview and keeps the gallery open",
+  );
+  key(last, "Escape");
+  await until(
+    () =>
+      cards().length === 4 &&
+      selected() === last.dataset.theme &&
+      document.activeElement === toggle &&
+      toggle.getAttribute("aria-expanded") === "false",
+    "Escape collapses the gallery, keeping the selection visible and returning focus",
+  );
+  toggle.click();
+  await until(
+    () => cards().length === themes.length && selected() === last.dataset.theme,
+    "Reopening the gallery preserves the selection",
+  );
+  toggle.click();
+  await until(
+    () => cards().length === 4,
+    "Show fewer restores the compact row",
+  );
+  palettes[0].click();
+  await until(
+    () => palettes[0].getAttribute("aria-pressed") === "true",
+    "Selecting the original theme resets the swatch",
+  );
+  const search = document.querySelector<HTMLInputElement>(
+    '[aria-label="Find a setting"]',
+  )!;
+  input(search, "ssh keepalive");
+  await until(
+    () => document.querySelectorAll(".settings-results button").length === 1,
+    "Settings search finds a matching field",
+  );
+  document
+    .querySelector<HTMLButtonElement>(".settings-results button")!
+    .click();
+  await until(
+    () =>
+      document.activeElement?.getAttribute("aria-label") ===
+      "SSH keepalive seconds",
+    "Opening a search result selects its section and focuses the field",
+  );
+  const general = document.getElementById("settings-panel-general")!;
+  if (keepOpen === "settings") {
+    document.getElementById("settings-tab-general")!.focus();
+    await pause();
+    await still("settings-general");
+  }
+  await until(
+    () => general.scrollHeight <= general.clientHeight + 1,
+    "General fits the desktop viewport",
+  );
+  document
+    .getElementById("settings-tab-general")!
+    .dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
+    );
+  await until(
+    () => document.activeElement?.id === "settings-tab-appearance",
+    "ArrowUp selects the previous section",
+  );
   const preview = () =>
     document.querySelector<HTMLElement>(".terminal-preview")!;
   const size = document.querySelector<HTMLInputElement>(
     'input[aria-label="Default terminal font size"]',
   )!;
-  Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
-    "value",
-  )!.set!.call(size, "20");
-  size.dispatchEvent(new Event("input", { bubbles: true }));
+  input(size, "20");
   await until(
     () => getComputedStyle(preview()).fontSize === "20px",
     "The terminal preview follows the font size before Save",
   );
-  const cursor = document.querySelector<HTMLSelectElement>(
-    'select[aria-label="Cursor style"]',
-  )!;
-  Object.getOwnPropertyDescriptor(
-    HTMLSelectElement.prototype,
-    "value",
-  )!.set!.call(cursor, "Underline");
-  cursor.dispatchEvent(new Event("change", { bubbles: true }));
+  document
+    .querySelectorAll<HTMLButtonElement>(".cursor-choices button")[1]
+    .click();
   await until(
     () => !!document.querySelector(".terminal-preview-cursor.underline.blink"),
     "The preview shows the chosen cursor style, blinking by default",
@@ -65,7 +214,9 @@ export async function checkDialogLayout(
   ]) {
     document.getElementById(`settings-tab-${name}`)!.click();
     await pause();
-    if (!fits()) throw Error(`Settings ${name} scrolls horizontally`);
+    const panel = document.getElementById(`settings-panel-${name}`)!;
+    if (!fits() || panel.scrollWidth > panel.clientWidth + 1)
+      throw Error(`Settings ${name} scrolls horizontally`);
   }
   await until(() => true, "No settings section scrolls horizontally");
   const before = box(dialog());
@@ -93,7 +244,22 @@ export async function checkDialogLayout(
   }, "Settings list the Windows remote-tools commands without the dialog moving");
   document.getElementById("settings-tab-appearance")!.click();
   await pause();
-  if (keepOpen === "settings") return;
+  if (keepOpen === "settings") {
+    document
+      .querySelectorAll<HTMLButtonElement>(".cursor-choices button")[0]
+      .click();
+    input(size, "15");
+    palettes[1].click();
+    await pause();
+    const appearance = document.getElementById("settings-panel-appearance")!;
+    await until(
+      () =>
+        appearance.scrollHeight <= appearance.clientHeight + 1 &&
+        selected() === "catppuccin-mocha",
+      "Appearance fits with the selected theme and a 15 px font",
+    );
+    return;
+  }
   document
     .querySelector<HTMLButtonElement>(
       'dialog[open] [aria-label="Close dialog"]',
@@ -141,7 +307,145 @@ export async function checkDialogLayout(
   ]) {
     document.getElementById(`session-tab-${name}`)!.click();
     await pause();
-    if (!fits()) throw Error(`Session ${name} scrolls horizontally`);
+    const panel = document.getElementById("session-panel-" + name)!;
+    if (!fits() || panel.scrollWidth > panel.clientWidth + 1)
+      throw Error(`Session ${name} scrolls horizontally`);
   }
   await until(() => true, "No session section scrolls horizontally");
+  const connection = document.getElementById("session-panel-connection")!;
+  const find = async (query: string) => {
+    const fieldSearch = document.querySelector<HTMLInputElement>(
+      '[aria-label="Find a field"]',
+    )!;
+    input(fieldSearch, query);
+    await until(
+      () => !!document.querySelector(".settings-results button"),
+      "Session search finds " + query,
+    );
+    fieldSearch.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await pause();
+  };
+  await find("named pipe");
+  const advanced = connection.querySelector("details")!;
+  await until(
+    () => advanced.open && advanced.contains(document.activeElement),
+    "Session search opens the advanced SSH fields and focuses the match",
+  );
+  advanced.open = false;
+  await find("session font size");
+  const override = document.querySelector<HTMLInputElement>(
+    '[aria-label="Session font size"]',
+  )!;
+  await until(
+    () => document.activeElement === override && !!preview(),
+    "Session search opens Terminal and focuses the override",
+  );
+  const original = override.value;
+  input(override, "16");
+  await until(
+    () => getComputedStyle(preview()).fontSize === "16px",
+    "Terminal sample follows the session override",
+  );
+  await still("session-terminal");
+  input(override, original);
+  document.getElementById("session-tab-connection")!.click();
+  await pause();
+  const protocol = connection.querySelector<HTMLSelectElement>(
+    ".protocol-field select",
+  )!;
+  const baseline = box(dialog());
+  const footer = dialog()!.querySelector(".dialog-actions")!;
+  for (const [value, count] of [
+    ["Rdp", 2],
+    ["Vnc", 2],
+    ["Telnet", 3],
+    ["Serial", 2],
+    ["Local", 2],
+    ["Ssh", 5],
+  ] as const) {
+    protocol.value = value;
+    protocol.dispatchEvent(new Event("change", { bubbles: true }));
+    await pause();
+    await until(
+      () =>
+        document.querySelector(".session-protocol")?.textContent ===
+          value.toUpperCase() &&
+        document.querySelectorAll(".settings-sidebar [role=tab]").length ===
+          count &&
+        connection.scrollWidth <= connection.clientWidth + 1 &&
+        fits() &&
+        box(dialog()).height === baseline.height &&
+        box(footer).bottom <= baseline.bottom &&
+        !!dialog()!.querySelector(".warning") ===
+          (value === "Telnet" || value === "Serial"),
+      value + " keeps the editor size, fields, warnings and footer aligned",
+    );
+    if (value === "Rdp") {
+      input(
+        connection.querySelector<HTMLInputElement>(
+          'input[placeholder="A name you recognize"]',
+        )!,
+        "Desktop preview",
+      );
+      await find("windows key");
+      await until(
+        () =>
+          document.activeElement
+            ?.closest("label")
+            ?.textContent?.includes("Windows key combinations") === true,
+        "RDP search focuses keyboard routing",
+      );
+      connection.scrollTop = 0;
+      await pause();
+      await until(
+        () =>
+          box(document.activeElement).bottom <= box(footer).top &&
+          box(connection.querySelector(".session-summary")).top >=
+            box(connection).top,
+        "RDP keyboard routing and the session summary fit above the footer together",
+      );
+      await until(
+        () =>
+          !connection.querySelector(".rdp-certificate") &&
+          !!connection.querySelector(".remote-desktop .hint"),
+        "An RDP draft converted from SSH does not query the saved SSH profile for a certificate",
+      );
+      await still("session-rdp");
+    }
+  }
+  input(
+    connection.querySelector<HTMLInputElement>(
+      'input[placeholder="A name you recognize"]',
+    )!,
+    "Development",
+  );
+  input(
+    connection.querySelector<HTMLInputElement>(
+      ".protocol-field + label input",
+    )!,
+    "dev.example.org",
+  );
+  await until(
+    () =>
+      connection.querySelector(".session-summary > div > span")?.textContent ===
+      "dev.example.org · 22",
+    "Connection summary follows an unsaved endpoint change",
+  );
+  input(
+    connection.querySelector<HTMLInputElement>(
+      'input[placeholder="SHA256:…"]',
+    )!,
+    "",
+  );
+  connection.scrollTop = 0;
+  await pause();
+  await until(
+    () =>
+      connection.querySelector<HTMLInputElement>(
+        'input[placeholder="SHA256:…"]',
+      )?.value === "",
+    "Capture omits the public fingerprint in the unsaved draft",
+  );
 }

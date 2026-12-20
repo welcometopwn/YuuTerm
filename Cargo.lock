@@ -260,6 +260,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.3.1",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -7904,7 +7905,7 @@ dependencies = [
 
 [[package]]
 name = "yuuterm"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "eframe",
  "image",
@@ -7916,7 +7917,7 @@ dependencies = [
 
 [[package]]
 name = "yuuterm-core"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "encoding_rs",
@@ -7927,11 +7928,15 @@ dependencies = [
 
 [[package]]
 name = "yuuterm-desktop"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
+ "aes-gcm",
+ "argon2",
+ "getrandom 0.4.3",
  "image",
  "lzma-rust2",
  "rfd",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -7944,6 +7949,7 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-core",
+ "winreg",
  "x509-parser",
  "yuuterm-core",
  "yuuterm-ssh",
@@ -7952,7 +7958,7 @@ dependencies = [
 
 [[package]]
 name = "yuuterm-ssh"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "des",

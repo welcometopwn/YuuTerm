@@ -244,6 +244,14 @@ export function Files({
     );
   }, [live?.id, live?.meta?.path, live?.meta?.connected, live?.meta?.finished]);
   useEffect(() => () => navigation.current!.dispose(), []);
+  const sftpWaiting =
+    !!live?.meta?.sftp_waiting && !!live.meta.connected && !live.meta.finished;
+  useEffect(() => {
+    if (!sftpWaiting || !live) return;
+    void invoke<string>("session_browse", { id: live.id, path: "." }).catch(
+      (e) => navigationError.current(String(e)),
+    );
+  }, [live?.id, sftpWaiting]);
   useEffect(() => {
     setPath(live?.meta?.path ?? "");
     setSelected([]);

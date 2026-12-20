@@ -57,7 +57,7 @@ impl Buffer {
 /// `close_warnings` is the developer probe's strict mode. Production sessions keep
 /// the control's own server-authentication prompt so the user decides, like mstsc.
 #[implement(IMsTscAxEvents)]
-struct Sink(Arc<Mutex<Buffer>>, Arming, bool);
+struct Sink(Arc<Mutex<Buffer>>, Arming, bool, isize);
 impl Sink {
     #[cfg(not(feature = "rdp-live"))]
     fn decide(&self, _: Option<&DISPPARAMS>) -> bool {
@@ -190,6 +190,20 @@ impl IDispatch_Impl for Sink_Impl {
             2 => ("connected", None),
             3 => ("login_complete", None),
             4 => ("disconnected", first.and_then(|v| i32::try_from(v).ok())),
+            5 => ("fullscreen_entered", None),
+            6 => ("fullscreen_left", None),
+            14 => {
+                if self.3 != 0 {
+                    use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, ShowWindow};
+                    unsafe {
+                        let _ = ShowWindow(
+                            windows::Win32::Foundation::HWND(self.3 as *mut _),
+                            SW_MINIMIZE,
+                        );
+                    }
+                }
+                ("minimize_requested", None)
+            }
             10 => ("fatal_error", first.and_then(|v| i32::try_from(v).ok())),
             11 => ("warning", first.and_then(|v| i32::try_from(v).ok())),
             16 => {
@@ -247,12 +261,13 @@ pub struct Subscription {
     arming: Arming,
 }
 impl Subscription {
-    pub fn attach(control: &IDispatch, close_warnings: bool) -> Result<Self> {
+    pub fn attach(control: &IDispatch, close_warnings: bool, minimize: isize) -> Result<Self> {
         let container: IConnectionPointContainer = control.cast()?;
         let point = unsafe { container.FindConnectionPoint(&IMsTscAxEvents::IID)? };
         let buffer = Arc::new(Mutex::new(Buffer::default()));
         let arming = arming();
-        let sink: IMsTscAxEvents = Sink(buffer.clone(), arming.clone(), close_warnings).into();
+        let sink: IMsTscAxEvents =
+            Sink(buffer.clone(), arming.clone(), close_warnings, minimize).into();
         let unknown: windows_core::IUnknown = sink.cast()?;
         let cookie = unsafe { point.Advise(&unknown)? };
         Ok(Self {
@@ -295,7 +310,7 @@ mod tests {
     #[test]
     fn real_dispatch_sink_exposes_event_iid_and_refuses_public_key_callback() {
         let buffer = Arc::new(Mutex::new(Buffer::default()));
-        let sink: IMsTscAxEvents = Sink(buffer.clone(), arming(), true).into();
+        let sink: IMsTscAxEvents = Sink(buffer.clone(), arming(), true, 0).into();
         let dispatch: IDispatch = sink.cast().unwrap();
         assert!(dispatch.cast::<IMsTscAxEvents>().is_ok());
         let mut decision = windows::Win32::Foundation::VARIANT_BOOL(-1);

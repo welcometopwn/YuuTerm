@@ -198,6 +198,7 @@ pub struct Attach {
     theme: String,
     mocha: bool,
     highlighting: yuuterm_core::config::Highlighting,
+    behavior: yuuterm_core::config::Behavior,
     fixture: bool,
 }
 
@@ -223,6 +224,7 @@ pub fn popout_attach(window: WebviewWindow, state: State<Backend>) -> Result<Att
         theme: config.prefs.theme.clone(),
         mocha: config.prefs.mocha,
         highlighting: config.prefs.highlighting.clone(),
+        behavior: config.prefs.behavior,
         // Capture builds run the window's self-check in the first pop-out only.
         fixture: cfg!(feature = "capture")
             && config.fixture

@@ -7,7 +7,13 @@
    builds and tests the tag and creates a draft release with all files.
 3. Rewrite the draft text under `### Security`, `### Added`, `### Changed`,
    `### Fixed` or `### Removed`, only those that apply, one short bullet per
-   change. Keep the compare link and the footer. Publish.
+   change. Keep the compare link and the footer.
+4. Download the draft installer on the signing workstation. Verify its SHA-256
+   against the Actions artifact and run `./scripts/Sign-Update.ps1 -Installer
+   ./YuuTerm-<version>-x64-setup.exe`. Attach the resulting .exe.sig unchanged.
+   Verify it against the public key in the updater before publishing.
+   Keep the private key outside the repository. Never replace the pinned key
+   without a migration plan.
 
 For an existing tag, run the workflow manually (Actions → Windows preview → Run
 workflow) with the tag; delete an existing release for that tag first. Always

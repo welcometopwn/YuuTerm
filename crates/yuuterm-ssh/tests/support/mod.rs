@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 pub struct X11Control {
     pub request: Mutex<Option<X11Request>>,
     pub server: Mutex<Option<server::Handle>>,
+    pub shell: Mutex<Option<ChannelId>>,
     pub reject: AtomicBool,
 }
 pub struct X11Request {
@@ -176,6 +177,7 @@ impl server::Handler for SshFixture {
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
         *self.x11.server.lock().unwrap() = Some(s.handle());
+        *self.x11.shell.lock().unwrap() = Some(id);
         s.channel_success(id)?;
         s.data(id, "\x1b[48;5;24m\x1b[97m \u{f120} fixture \x1b[49m\x1b[38;5;24m\u{e0b0}\x1b[0m \u{f07b} ~ \u{e0b1} \u{f126} main\r\n\x1b[1mBold\x1b[0m / \x1b[3mItalic\x1b[0m / \x1b[1;3mBold italic\x1b[0m\r\n\x1b[32mReady\x1b[0m\r\nERROR connection denied\r\nwarning retry 192.0.2.42\r\nsuccess validation passed\r\n\x1b[36mERROR preserves ANSI cyan\x1b[0m\r\nfixture> ".as_bytes())?;
         Ok(())

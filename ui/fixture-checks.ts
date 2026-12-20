@@ -287,6 +287,32 @@ export async function checkFixture(ids: number[]) {
       document.documentElement.dataset.fixtureChecks = "passed";
       return;
     }
+    if (scope === "changelog") {
+      await until(
+        () =>
+          document.querySelectorAll(".release-notes li").length === 5 &&
+          !document
+            .querySelector(".release-notes")
+            ?.textContent?.includes("dependencies"),
+        "Only user-facing changes are shown",
+      );
+      await until(() => {
+        const headings = [...document.querySelectorAll(".release-notes h3")];
+        const colors = headings.map((h) => getComputedStyle(h).color);
+        return (
+          new Set(colors).size === 5 &&
+          headings.every(
+            (h, i) =>
+              getComputedStyle(h.querySelector("svg")!).color === colors[i] &&
+              getComputedStyle(h.parentElement!.querySelector("li")!).color !==
+                colors[i],
+          )
+        );
+      }, "Five distinct category colors with matching icons and neutral text");
+      await invoke("capture_report", { checks, passed: true });
+      document.documentElement.dataset.fixtureChecks = "passed";
+      return;
+    }
     if (scope === "about") {
       const { checkAbout } = await import("./fixture-about-checks");
       await checkAbout(until);
@@ -311,6 +337,27 @@ export async function checkFixture(ids: number[]) {
     if (scope === "performance") {
       const { measureWorkspace } = await import("./fixture-performance");
       await measureWorkspace(ids);
+      return;
+    }
+    if (scope === "workspaces-restart") {
+      const { checkRestartedWorkspace } = await import("./fixture-workspaces");
+      await checkRestartedWorkspace(until);
+      await invoke("capture_report", { checks, passed: true });
+      document.documentElement.dataset.fixtureChecks = "passed";
+      return;
+    }
+    if (scope === "workspaces") {
+      const { checkWorkspaces } = await import("./fixture-workspaces");
+      await checkWorkspaces(ids, until, checks);
+      await invoke("capture_report", { checks, passed: true });
+      document.documentElement.dataset.fixtureChecks = "passed";
+      return;
+    }
+    if (scope === "splits") {
+      const { checkSplits } = await import("./fixture-split-checks");
+      await checkSplits(ids, until, checks);
+      await invoke("capture_report", { checks, passed: true });
+      document.documentElement.dataset.fixtureChecks = "passed";
       return;
     }
     if (scope === "transfer") {
@@ -1078,7 +1125,12 @@ export async function checkFixture(ids: number[]) {
     const rect = menu.getBoundingClientRect();
     if (rect.right > innerWidth || rect.bottom > innerHeight)
       throw new Error("Context menu escaped viewport");
-    menu.querySelector<HTMLButtonElement>("button:last-child")!.click();
+    const findAction = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((b) => b.textContent === "Find in terminal");
+    if (!findAction)
+      throw Error("Terminal menu has no Find in terminal action");
+    findAction.click();
     await until(
       () =>
         !!document.querySelector(".terminal-find") &&
@@ -1101,7 +1153,8 @@ export async function checkFixture(ids: number[]) {
       () =>
         Array.from(document.querySelectorAll('[role="menuitem"]'))
           .map((b) => b.textContent)
-          .join(",") === "Copy,Paste,Select all,Find in terminal",
+          .join(",") ===
+        "Copy,Paste,Select all,Find in terminal,Open in own window",
       "Terminal right-click offers clipboard, selection and search actions instead of browser navigation",
     );
     document
@@ -1769,8 +1822,8 @@ async function checkStatisticsSettings(
     () =>
       field("Show host statistics by default").checked &&
       field("Network rate unit").value === "Megabytes" &&
-      document.querySelectorAll('[role="tab"]').length === 5,
-    "Global Settings has five sections, statistics enabled by default and MB/s selected",
+      document.querySelectorAll('.preferences [role="tab"]').length === 6,
+    "Global Settings has six sections, statistics enabled by default and MB/s selected",
   );
   unit("Kilobytes");
   await until(

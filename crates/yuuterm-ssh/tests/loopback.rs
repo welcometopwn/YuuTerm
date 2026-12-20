@@ -1417,3 +1417,93 @@ async fn edit_replacement_skips_redundant_chown_but_refuses_owner_or_mode_loss()
     }
     session.disconnect();
 }
+
+async fn finished(session: &LiveSession) -> Snapshot {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let snapshot = session.snapshot();
+            if snapshot.finished {
+                return snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("session did not finish")
+}
+
+async fn trusted_fixture_session(
+    options: yuuterm_ssh::SshOptions,
+) -> (tempfile::TempDir, Fixture, Engine, LiveSession) {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/security-review-tests");
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let key_path = dir.path().join("fixture-key");
+    key.write_openssh_file(&key_path, LineEnding::LF).unwrap();
+    let fixture = Fixture::start(key.public_key().clone()).await;
+    let engine = Engine::new(dir.path().join("hosts.json")).unwrap();
+    engine.set_options(options);
+    let mut profile = Profile {
+        id: 1,
+        name: "Behavior".into(),
+        host: "127.0.0.1".into(),
+        port: fixture.port,
+        username: "fixture".into(),
+        ..Default::default()
+    };
+    profile.ssh.auth = SshAuth::KeyFile;
+    profile.ssh.key_file = key_path.to_string_lossy().into();
+    let session = engine.connect(profile, Arc::new(|| {})).unwrap();
+    wait(&session, |s| s.trust.is_some()).await;
+    session.trust(true);
+    wait(&session, |s| s.connected).await;
+    (dir, fixture, engine, session)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_demand_sftp_waits_for_the_first_file_request() {
+    let (_dir, _fixture, _engine, session) = trusted_fixture_session(yuuterm_ssh::SshOptions {
+        keepalive_secs: 0,
+        sftp_on_demand: true,
+    })
+    .await;
+    wait(&session, |s| s.sftp_waiting).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let idle = session.snapshot();
+    assert!(idle.sftp_waiting && idle.files.is_empty() && idle.path.is_empty());
+    let path = session.files().browse(".".into()).await.unwrap();
+    assert_eq!(path, "/fixture");
+    let listed = wait(&session, |s| s.files.len() == 2).await;
+    assert!(!listed.sftp_waiting);
+    assert_eq!(listed.path, "/fixture");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clean_exit_is_not_a_lost_connection_but_a_dropped_server_is() {
+    let options = yuuterm_ssh::SshOptions::default();
+    let (_dir, fixture, _engine, session) = trusted_fixture_session(options).await;
+    let server = fixture.x11.server.lock().unwrap().clone().unwrap();
+    let shell = fixture.x11.shell.lock().unwrap().unwrap();
+    server.exit_status_request(shell, 0).await.unwrap();
+    server.eof(shell).await.unwrap();
+    server.close(shell).await.unwrap();
+    let exited = finished(&session).await;
+    assert!(!exited.connection_lost, "{}", exited.status);
+
+    let (_dir, fixture, _engine, session) = trusted_fixture_session(options).await;
+    wait(&session, |s| s.files.len() == 2).await;
+    let server = fixture.x11.server.lock().unwrap().clone().unwrap();
+    server
+        .disconnect(
+            russh::Disconnect::ByApplication,
+            "shutdown".into(),
+            "en".into(),
+        )
+        .await
+        .unwrap();
+    let lost = finished(&session).await;
+    assert!(lost.connection_lost, "{}", lost.status);
+    assert_eq!(lost.status, "Connection to the server was lost");
+}

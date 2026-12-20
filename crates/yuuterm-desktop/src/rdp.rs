@@ -428,11 +428,15 @@ pub enum Action {
     Disconnect,
     Close,
     CtrlAltDel,
+    FullScreen,
+    Windowed,
 }
 
 #[derive(Serialize)]
 pub struct Status {
     id: u64,
+    /// Order of observation on the control's UI thread, independent of IPC delivery.
+    revision: u64,
     #[serde(skip)]
     pub profile_id: u64,
     /// A new saved-password identity the caller must persist in the bookmark.
@@ -443,6 +447,12 @@ pub struct Status {
     status: String,
     endpoint: String,
     visible: bool,
+    fullscreen: bool,
+    #[cfg(feature = "capture")]
+    remote_input_route: bool,
+    /// Only present for a focus request that was safe to attempt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    focus_result: Option<bool>,
     bounds: Option<Bounds>,
     /// Remote desktop size last requested (connect or dynamic resolution).
     remote_size: (i32, i32),
@@ -485,6 +495,9 @@ struct Session {
     /// When the control first reported Connected, for servers that never send
     /// the Windows logon notification (measured: xrdp).
     connected_at: Option<std::time::Instant>,
+    status_revision: u64,
+    fullscreen: Option<(i32, i32)>,
+    input: HWND,
     _ole: OleApartment,
 }
 impl Drop for Session {
@@ -493,9 +506,12 @@ impl Drop for Session {
             if self.started
                 && let Some(control) = &self.control
             {
+                if is_fullscreen(control) {
+                    let _ = put(control, w!("FullScreen"), VARIANT::from(false));
+                }
                 let _ = method(control, w!("Disconnect"));
             }
-            crate::rdp_keys::unregister(self.hwnd);
+            crate::rdp_keys::unregister(self.hwnd, self.input);
             // Stop callbacks before destroying the child/control on its owning STA.
             self.subscription.take();
             let _ = DestroyWindow(self.hwnd);
@@ -671,6 +687,51 @@ fn focus(session: &Session) {
     }
 }
 
+// The control's input window lives on its own thread. Check the same
+// foreground input queue as the Windows-key helper, not just GetFocus().
+fn foreground_focus(parent: HWND) -> Option<HWND> {
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if GetForegroundWindow() != parent {
+            return None;
+        }
+        GetGUIThreadInfo(0, &mut info).ok()?;
+    }
+    (info.hwndActive == parent).then_some(info.hwndFocus)
+}
+
+fn owns_focus(host: HWND, focused: HWND) -> bool {
+    host == focused || unsafe { IsChild(host, focused) }.as_bool()
+}
+
+fn focus_desktop(parent: HWND, id: u64, sessions: &BTreeMap<u64, Session>) -> Option<bool> {
+    let session = sessions.get(&id)?;
+    if session.hidden
+        || session.closing
+        || !session.started
+        || !unsafe { IsWindowVisible(session.hwnd) }.as_bool()
+        || connection_state(session.control.as_ref()?) != 1
+    {
+        return None;
+    }
+    let current = foreground_focus(parent)?;
+    if owns_focus(session.hwnd, current) {
+        return Some(true);
+    }
+    // A native click in a different split pane bypasses the WebView entirely.
+    if sessions
+        .values()
+        .any(|other| owns_focus(other.hwnd, current))
+    {
+        return None;
+    }
+    focus(session);
+    foreground_focus(parent).map(|focused| owns_focus(session.hwnd, focused))
+}
+
 /// Hands the password to the control, which otherwise has none.
 pub(crate) fn set_password(control: &IDispatch, password: &str) -> std::result::Result<(), String> {
     let secure: abi::IMsTscNonScriptable = control.cast().map_err(|e| e.to_string())?;
@@ -807,6 +868,51 @@ fn apply_policy(control: &IDispatch, profile: &Profile) -> std::result::Result<(
     Ok(())
 }
 
+fn fullscreen_policy(control: &IDispatch, profile: &Profile) {
+    if let Ok(advanced) = sub(control, w!("AdvancedSettings9")) {
+        for (name, value) in [
+            (w!("DisplayConnectionBar"), true),
+            (w!("PinConnectionBar"), false),
+            (w!("ConnectionBarShowMinimizeButton"), true),
+            (w!("ConnectionBarShowRestoreButton"), true),
+        ] {
+            let _ = put(&advanced, name, VARIANT::from(value));
+        }
+    }
+    let title = format!("{} - YuuTerm", profile.name);
+    let _ = put(
+        control,
+        w!("FullScreenTitle"),
+        VARIANT::from(title.as_str()),
+    );
+}
+
+fn monitor_size(hwnd: HWND) -> Option<(i32, i32)> {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetMonitorInfoW(monitor, &mut info) }
+        .as_bool()
+        .then(|| {
+            (
+                info.rcMonitor.right - info.rcMonitor.left,
+                info.rcMonitor.bottom - info.rcMonitor.top,
+            )
+        })
+}
+
+fn is_fullscreen(control: &IDispatch) -> bool {
+    property(control, w!("FullScreen"))
+        .ok()
+        .and_then(|v| bool::try_from(&v.0).ok())
+        .unwrap_or(false)
+}
+
 pub(crate) fn open_via(
     parent: usize,
     profile: Profile,
@@ -855,14 +961,18 @@ pub(crate) fn open_via(
             relay: None,
             forward,
             connected_at: None,
+            status_revision: 0,
+            fullscreen: None,
+            input: HWND::default(),
             _ole: ole,
         };
         apply_policy(&control, &session.profile)?;
+        fullscreen_policy(&control, &session.profile);
         if session.profile.rdp.keyboard == RdpKeyboard::Remote {
             crate::rdp_keys::register(hwnd);
         }
         session.subscription = Some(
-            crate::rdp_events::Subscription::attach(&control, false)
+            crate::rdp_events::Subscription::attach(&control, false, parent.0 as isize)
                 .map_err(|e| format!("RDP event subscription failed: {e}"))?,
         );
         session.control = Some(control);
@@ -1056,10 +1166,13 @@ pub fn forget_password(profile: &Profile) -> std::result::Result<(), String> {
 /// Asks the server to match the pane after login (dynamic resolution). Servers
 /// without the display-control channel keep their size; errors are not fatal.
 fn update_resolution(session: &mut Session, scale: u32) {
-    let Some(bounds) = session.bounds else {
+    let Some((width, height)) = session
+        .fullscreen
+        .or(session.bounds.map(|b| (b.width, b.height)))
+    else {
         return;
     };
-    let (width, height) = desktop_size(bounds.width, bounds.height);
+    let (width, height) = desktop_size(width, height);
     if !session.logged_on || session.size == (width, height, scale) {
         return;
     }
@@ -1137,7 +1250,21 @@ fn status(id: u64, session: &mut Session) -> std::result::Result<Status, String>
     .map_err(|e| e.to_string())?;
     let (events, _) = session.subscription.as_ref().unwrap().snapshot();
     session.logged_on |= events.iter().any(|e| e.kind == "login_complete");
+    let fullscreen = state == 1 && is_fullscreen(control);
+    if fullscreen != session.fullscreen.is_some() {
+        session.fullscreen = if fullscreen {
+            monitor_size(session.hwnd)
+        } else {
+            None
+        };
+        session.placed_at = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_millis(400))
+            .unwrap_or_else(std::time::Instant::now);
+    }
     if state == 1 {
+        if !fullscreen && session.profile.rdp.keyboard == RdpKeyboard::Remote {
+            crate::rdp_keys::bind_input(session.hwnd, &mut session.input);
+        }
         let since = *session
             .connected_at
             .get_or_insert_with(std::time::Instant::now);
@@ -1197,8 +1324,10 @@ fn status(id: u64, session: &mut Session) -> std::result::Result<Status, String>
     } else {
         format!(":{}", p.port)
     };
+    session.status_revision += 1;
     Ok(Status {
         id,
+        revision: session.status_revision,
         profile_id: session.profile.id,
         new_credential_id: None,
         connected: state == 1,
@@ -1206,6 +1335,10 @@ fn status(id: u64, session: &mut Session) -> std::result::Result<Status, String>
         status,
         endpoint: format!("{user}{}{port}", p.host),
         visible: unsafe { IsWindowVisible(session.hwnd) }.as_bool(),
+        fullscreen: session.fullscreen.is_some(),
+        #[cfg(feature = "capture")]
+        remote_input_route: crate::rdp_keys::input_routes_to(session.input, session.hwnd),
+        focus_result: None,
         bounds: session.bounds,
         remote_size: (session.size.0, session.size.1),
         saved_password: session.saved.is_some(),
@@ -1234,6 +1367,11 @@ pub fn perform(
             sessions.remove(&id);
             return Ok(None);
         }
+        let focus_result = if matches!(action, Action::Focus) {
+            focus_desktop(parent, id, &sessions)
+        } else {
+            None
+        };
         let session = sessions
             .get_mut(&id)
             .ok_or("This RDP session no longer exists")?;
@@ -1261,13 +1399,21 @@ pub fn perform(
                     session.placed_at = std::time::Instant::now();
                 }
             }
-            Action::Hide => {
-                session.hidden = true;
-                unsafe {
-                    let _ = ShowWindow(session.hwnd, SW_HIDE);
+            Action::Hide | Action::Windowed => {
+                let control = session.control.clone().unwrap();
+                if is_fullscreen(&control) {
+                    put(&control, w!("FullScreen"), VARIANT::from(false))
+                        .map_err(|e| e.to_string())?;
+                    session.fullscreen = None;
+                    session.placed_at = std::time::Instant::now();
+                }
+                if matches!(action, Action::Hide) {
+                    session.hidden = true;
+                    unsafe {
+                        let _ = ShowWindow(session.hwnd, SW_HIDE);
+                    }
                 }
             }
-            Action::Focus => focus(session),
             Action::CtrlAltDel => {
                 if !session.started {
                     return Err("The remote desktop is not connected".into());
@@ -1288,7 +1434,25 @@ pub fn perform(
                         .map_err(|e| e.to_string())?;
                 }
             }
-            Action::Status | Action::Close | Action::Connect => {}
+            Action::FullScreen => {
+                let control = session.control.clone().unwrap();
+                if session.hidden
+                    || session.closing
+                    || !session.started
+                    || connection_state(&control) != 1
+                {
+                    return Err("Select a connected remote desktop first".into());
+                }
+                if !is_fullscreen(&control) {
+                    let size = monitor_size(session.hwnd)
+                        .ok_or("Cannot determine the RDP monitor size")?;
+                    put(&control, w!("FullScreen"), VARIANT::from(true))
+                        .map_err(|e| e.to_string())?;
+                    session.fullscreen = Some(size);
+                    update_resolution(session, scale);
+                }
+            }
+            Action::Status | Action::Close | Action::Connect | Action::Focus => {}
         }
         if session.hidden && unsafe { IsWindowVisible(session.hwnd) }.as_bool() {
             unsafe {
@@ -1296,6 +1460,7 @@ pub fn perform(
             }
         }
         let mut result = status(id, session)?;
+        result.focus_result = focus_result;
         result.new_credential_id = new_credential_id;
         // Polled status applies the pane size after login once it settled.
         if result.connected

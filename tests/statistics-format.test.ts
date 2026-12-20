@@ -4,6 +4,7 @@ import {
   memoryPair,
   networkRate,
   statisticsEnabled,
+  statisticsRetryDelay,
 } from "../ui/statistics-format.ts";
 
 test("memory values share the unit selected by total host RAM", () => {
@@ -29,4 +30,13 @@ test("explicit session choice overrides either global default; null inherits", (
   assert.equal(statisticsEnabled(null, false), false);
   assert.equal(statisticsEnabled(false, true), false);
   assert.equal(statisticsEnabled(true, false), true);
+});
+
+test("failed statistics samples back off but keep polling", () => {
+  assert.equal(statisticsRetryDelay(1, 1000), 1000);
+  assert.equal(statisticsRetryDelay(2, 1000), 2000);
+  assert.equal(statisticsRetryDelay(4, 1000), 8000);
+  assert.equal(statisticsRetryDelay(6, 1000), 30000);
+  assert.equal(statisticsRetryDelay(500, 1000), 30000);
+  assert.equal(statisticsRetryDelay(1, 5000), 5000);
 });

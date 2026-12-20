@@ -10,6 +10,8 @@ interface Status {
   finished: boolean;
   status: string;
   visible: boolean;
+  fullscreen: boolean;
+  remote_input_route: boolean;
   bounds: { x: number; y: number; width: number; height: number } | null;
   remote_size: [number, number];
   saved_password: boolean;
@@ -99,6 +101,53 @@ export async function checkRdpFixture(applyLayout: (n: number) => void) {
     checks.push(
       `Desktop snapshot ${bitmap.width}x${bitmap.height} matches the native pane`,
     );
+
+    const monitor = [
+      Math.round(screen.width * window.devicePixelRatio) & ~1,
+      Math.round(screen.height * window.devicePixelRatio),
+    ];
+    document
+      .querySelector<HTMLButtonElement>('[aria-label="Full screen"]')!
+      .click();
+    await until(async () => {
+      const s = await status();
+      return (
+        s.fullscreen &&
+        s.connected &&
+        s.events.some((e) => e.kind === "fullscreen_entered")
+      );
+    }, "The full-screen button switches the RDP control to full screen");
+    await until(async () => {
+      const [w, h] = (await status()).remote_size;
+      return w === monitor[0] && h === monitor[1];
+    }, `Full screen asks the server for the monitor size ${monitor[0]}x${monitor[1]}`);
+    await sleep(4000);
+    if (!(await status()).fullscreen)
+      throw Error("Full screen ended on its own");
+    if (!(await status()).remote_input_route)
+      throw Error(
+        "The full-screen input window lost its remote keyboard route",
+      );
+    checks.push(
+      "Full-screen RDP input still resolves to its original keyboard receiver",
+    );
+    await invoke("rdp_session", {
+      id: firstId,
+      action: "windowed",
+      bounds: null,
+      scale: Math.round(window.devicePixelRatio * 100),
+    });
+    await until(async () => {
+      const s = await status();
+      const bounds = s.bounds!;
+      return (
+        !s.fullscreen &&
+        s.connected &&
+        s.events.some((e) => e.kind === "fullscreen_left") &&
+        s.remote_size[0] === (bounds.width & ~1) &&
+        s.remote_size[1] === bounds.height
+      );
+    }, "Leaving full screen returns the remote desktop to the pane size");
 
     const tab = document.querySelector<HTMLElement>(".tab")!;
     const r = tab.getBoundingClientRect();
