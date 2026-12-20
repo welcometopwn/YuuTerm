@@ -4,6 +4,7 @@
 # checks that user data survives. Never touches the real YuuTerm installation.
 param(
     [Parameter(Mandatory)][string]$OldApplicationPath,
+    [switch]$PassiveUpdate,
     [string]$NewApplicationPath
 )
 $ErrorActionPreference = 'Stop'
@@ -66,7 +67,8 @@ try {
     $sentinels = @("$install/user-owned.txt", "$local/settings-sentinel.txt", "$roaming/preferences-sentinel.txt")
     foreach ($path in $sentinels) { [IO.File]::WriteAllText($path, 'fixture-preserved-data') }
 
-    Check ((Run-Package $setups.new @('/S', '/NS', "/D=$install")) -eq 0) "upgrade to $version succeeds in place"
+    $upgradeArgs = if ($PassiveUpdate) { @('/P', '/UPDATE', '/NS', '/WAITPID=0') } else { @('/S', '/NS', "/D=$install") }
+    Check ((Run-Package $setups.new $upgradeArgs) -eq 0) "upgrade to $version succeeds in place"
     Check ((Get-FileHash $installedApp).Hash -eq $newHash) 'upgrade replaces the application with the newer bytes'
     Check ((Get-ItemProperty -LiteralPath $key).DisplayVersion -eq $version) "registration reports version $version"
     Check (@(Get-ChildItem "HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall" | Where-Object { $_.PSChildName -like "$product*" }).Count -eq 1) 'upgrade leaves exactly one uninstall registration'
@@ -101,7 +103,7 @@ try {
     }
     if ((Test-Path $manufacturerKey) -and -not (Test-Path $key)) {
         $remembered = Get-Item -LiteralPath $manufacturerKey
-        if ($remembered.GetValue('') -eq $install -and $remembered.GetValueNames().Count -eq 1 -and $remembered.SubKeyCount -eq 0) {
+        if ($remembered.GetValue('') -eq $install -and @($remembered.GetValueNames() | Where-Object { $_ -notin @("", "Installer Language") }).Count -eq 0 -and $remembered.SubKeyCount -eq 0) {
             Remove-Item -LiteralPath $manufacturerKey
         }
     }

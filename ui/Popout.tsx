@@ -6,7 +6,14 @@ import { Undo2 } from "lucide-react";
 import { TerminalPane, type HandOff } from "./TerminalPane";
 import { Modal } from "./Modal";
 import { applyChrome, themeFor, withTextColor } from "./themes";
-import type { CursorStyle, Highlighting, Live, Meta, Protocol } from "./types";
+import type {
+  Behavior,
+  CursorStyle,
+  Highlighting,
+  Live,
+  Meta,
+  Protocol,
+} from "./types";
 
 type Attach = {
   title: string;
@@ -21,6 +28,7 @@ type Attach = {
   theme: string;
   mocha: boolean;
   highlighting: Highlighting;
+  behavior: Behavior;
   fixture: boolean;
 };
 
@@ -112,6 +120,7 @@ export function Popout() {
         steadyCursor={attach.steady_cursor}
         theme={withTextColor(theme.terminal, attach.font_color)}
         highlighting={attach.highlighting}
+        behavior={attach.behavior}
         onMeta={(_, m) => setMeta(m)}
         onLogging={() => {}}
         onError={setProblem}

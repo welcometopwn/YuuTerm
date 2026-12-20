@@ -246,6 +246,8 @@ mod tests {
             path: String::new(),
             files: Arc::new(Vec::new()),
             files_status: "Unavailable".into(),
+            sftp_waiting: false,
+            connection_lost: false,
         })
         .0
     }

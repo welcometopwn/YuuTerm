@@ -21,6 +21,9 @@ pub struct UpdateStatus {
     current: String,
     latest: String,
     available: bool,
+    installable: bool,
+    notes: String,
+    current_notes: String,
 }
 
 struct Handle(*mut c_void);
@@ -41,7 +44,7 @@ fn version(text: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(out)
 }
 
-fn tag_name(body: &[u8]) -> Result<String, String> {
+fn release_status(current: &str, body: &[u8]) -> Result<UpdateStatus, String> {
     let json: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| "The update server sent an invalid answer")?;
     let releases = json
@@ -50,17 +53,55 @@ fn tag_name(body: &[u8]) -> Result<String, String> {
     if releases.is_empty() {
         return Err("No public release exists yet".into());
     }
-    releases
+    let mut valid = releases
         .iter()
-        .filter(|r| r.get("draft").and_then(|d| d.as_bool()) != Some(true))
-        .filter_map(|r| r.get("tag_name").and_then(|t| t.as_str()))
-        .filter_map(|t| version(t).map(|v| (v, t)))
-        .max_by_key(|(v, _)| *v)
-        .map(|(_, t)| t.to_owned())
-        .ok_or_else(|| "The update server sent no valid version".into())
+        .filter(|r| r["draft"].as_bool() != Some(true))
+        .filter_map(|r| {
+            let tag = r["tag_name"].as_str()?;
+            Some((version(tag)?, tag, r))
+        });
+    let (_, tag, latest) = valid
+        .clone()
+        .max_by_key(|r| r.0)
+        .ok_or("The update server sent no valid version")?;
+    let mut status = compare(current, tag)?;
+    let notes = |r: &serde_json::Value| {
+        r["body"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(24000)
+            .collect()
+    };
+    status.notes = notes(latest);
+    if let Some((_, _, r)) = valid.find(|(_, t, _)| t.trim_start_matches('v') == current) {
+        status.current_notes = notes(r);
+    }
+    let name = super::installer_update::filename(&status.latest);
+    let has = |file: &str| {
+        latest["assets"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|f| f["name"].as_str() == Some(file)))
+    };
+    status.installable = status.available
+        && tag == format!("v{}", status.latest)
+        && has(&name)
+        && has(&format!("{name}.sig"))
+        && super::installer_update::installed();
+    Ok(status)
 }
 
 fn fetch() -> Result<Vec<u8>, String> {
+    request(HOST, PATH, MAX_BODY, || false)
+}
+
+pub(super) fn request(
+    host: &str,
+    path: &str,
+    limit: usize,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, String> {
+    let started = std::time::Instant::now();
     let fail = |step: &str| format!("Update check failed ({step})");
     unsafe {
         let session = Handle(WinHttpOpen(
@@ -73,15 +114,16 @@ fn fetch() -> Result<Vec<u8>, String> {
         if session.0.is_null() {
             return Err(fail("start"));
         }
-        let _ = WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
-        let connection = Handle(WinHttpConnect(session.0, &HSTRING::from(HOST), 443, 0));
+        WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS)
+            .map_err(|_| fail("timeouts"))?;
+        let connection = Handle(WinHttpConnect(session.0, &HSTRING::from(host), 443, 0));
         if connection.0.is_null() {
             return Err(fail("connect"));
         }
         let request = Handle(WinHttpOpenRequest(
             connection.0,
             w!("GET"),
-            &HSTRING::from(PATH),
+            &HSTRING::from(path),
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
@@ -116,12 +158,18 @@ fn fetch() -> Result<Vec<u8>, String> {
         }
         let mut body = Vec::new();
         loop {
+            if cancelled() {
+                return Err("Download cancelled".into());
+            }
+            if started.elapsed().as_secs() > 180 {
+                return Err("Update request timed out".into());
+            }
             let mut available = 0u32;
             WinHttpQueryDataAvailable(request.0, &mut available).map_err(|_| fail("read"))?;
             if available == 0 {
                 return Ok(body);
             }
-            if body.len() + available as usize > MAX_BODY {
+            if body.len() + available as usize > limit {
                 return Err("The update server answer is too large".into());
             }
             let start = body.len();
@@ -134,6 +182,9 @@ fn fetch() -> Result<Vec<u8>, String> {
                 &mut read,
             )
             .map_err(|_| fail("read"))?;
+            if read == 0 {
+                return Err(fail("incomplete response"));
+            }
             body.truncate(start + read as usize);
         }
     }
@@ -146,22 +197,43 @@ fn compare(current: &str, tag: &str) -> Result<UpdateStatus, String> {
         current: current.into(),
         latest: tag.trim_start_matches('v').into(),
         available: latest > running,
+        installable: false,
+        notes: String::new(),
+        current_notes: String::new(),
     })
 }
 
 #[tauri::command]
 pub async fn check_for_update(window: tauri::WebviewWindow) -> Result<UpdateStatus, String> {
     super::main_only(&window)?;
-    tauri::async_runtime::spawn_blocking(|| {
-        compare(env!("CARGO_PKG_VERSION"), &tag_name(&fetch()?)?)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(|| release_status(env!("CARGO_PKG_VERSION"), &fetch()?))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub(super) fn is_upgrade(candidate: &str) -> bool {
+    candidate.len() <= 32
+        && candidate.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        && compare(env!("CARGO_PKG_VERSION"), candidate).is_ok_and(|s| s.available)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn tag_name(body: &[u8]) -> Result<String, String> {
+        release_status("0.0.0", body).map(|s| format!("v{}", s.latest))
+    }
+    #[test]
+    fn separates_installed_and_available_notes() {
+        let s = release_status(
+            "0.3.5",
+            br#"[{"tag_name":"v0.3.6","body":"next"},{"tag_name":"v0.3.5","body":"running"}]"#,
+        )
+        .unwrap();
+        assert_eq!(s.notes, "next");
+        assert_eq!(s.current_notes, "running");
+        assert!(!s.installable);
+    }
 
     #[test]
     fn versions_compare_numerically_and_reject_noise() {
@@ -188,6 +260,37 @@ mod tests {
         assert!(tag_name(br#"[{"tag_name":"nightly"}]"#).is_err());
         assert!(tag_name(br#"{"tag_name":"v1.2.3"}"#).is_err());
         assert!(tag_name(b"<html>").is_err());
+    }
+
+    #[test]
+    fn download_versions_cannot_supply_a_path_or_downgrade() {
+        for v in [
+            env!("CARGO_PKG_VERSION"),
+            "0.0.0",
+            "999.1.1/other",
+            "v999.1.1",
+            "999.1.1?x",
+        ] {
+            assert!(!is_upgrade(v));
+        }
+        assert!(is_upgrade("999.1.1"));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_asset_redirect_and_cancellation() {
+        let path = "/welcometopwn/yuuterm/releases/download/v0.3.6/SHA256SUMS.txt";
+        let bytes = request("github.com", path, 4096, || false).unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("YuuTerm-0.3.6-x64-setup.exe"));
+        assert_eq!(
+            request("github.com", path, 4096, || true).unwrap_err(),
+            "Download cancelled"
+        );
+        assert!(
+            request("github.com", path, 64, || false)
+                .unwrap_err()
+                .contains("too large")
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('all', 'session', 'files', 'file-navigation', 'editor', 'recovery', 'filemenus', 'history', 'logging', 'transfer', 'pollwait', 'icons', 'about', 'commands', 'settings-layout', 'session-layout', 'popout', 'qol', 'clipboard')]
+    [ValidateSet('all', 'session', 'files', 'file-navigation', 'editor', 'recovery', 'filemenus', 'history', 'logging', 'transfer', 'splits', 'workspaces', 'pollwait', 'icons', 'about', 'commands', 'changelog', 'settings-layout', 'session-layout', 'popout', 'qol', 'clipboard')]
     [string]$Scope = 'logging',
     [switch]$SkipBuild,
     [switch]$MobaImport,
@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $folder = Join-Path $root ('target/' + $Scope + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $app = $null
+$second = $null
 $fixture = $null
 $savedPath = $env:PATH
 $names = @('YUUTERM_FIXTURE_LINKS', 'YUUTERM_FIXTURE_NAVIGATION', 'YUUTERM_CAPTURE_SCOPE', 'YUUTERM_CAPTURE_PROFILE', 'YUUTERM_CAPTURE', 'YUUTERM_CAPTURE_REPORT', 'YUUTERM_CAPTURE_MOBA_IMPORT', 'APPDATA', 'LOCALAPPDATA', 'WEBVIEW2_USER_DATA_FOLDER')
@@ -34,8 +35,10 @@ try {
     Copy-Item target/debug/examples/ui_fixture.exe (Join-Path $folder 'fixture.exe')
     $env:YUUTERM_FIXTURE_LINKS = '1'
     if($Scope -eq 'file-navigation'){$env:YUUTERM_FIXTURE_NAVIGATION='1'}else{Remove-Item Env:YUUTERM_FIXTURE_NAVIGATION -ErrorAction SilentlyContinue}
+    $fixtureArgs = '"' + $folder + '"'
+    if ($Scope -eq 'workspaces') { $fixtureArgs += ' 180 --workspace-rotation' }
     $fixture = Start-Process (Join-Path $folder 'fixture.exe') -WindowStyle Hidden -PassThru `
-        -ArgumentList ('"' + $folder + '"') -RedirectStandardError (Join-Path $folder 'fixture.err')
+        -ArgumentList $fixtureArgs -RedirectStandardError (Join-Path $folder 'fixture.err')
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     while (-not (Test-Path (Join-Path $folder 'profile.json')) -and [DateTime]::UtcNow -lt $deadline) {
         if ($fixture.HasExited) { throw 'Fixture exited before generating its profile; check the Windows SSH agent' }
@@ -63,6 +66,17 @@ try {
     $null = $app.Handle
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
     while (-not $app.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+        if ($Scope -eq 'workspaces' -and !$second) {
+            $path = Join-Path $folder 'YuuTerm - Fixture pair.lnk'
+            if (Test-Path -LiteralPath $path) {
+                $link = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
+                if ($link.TargetPath -ne (Join-Path $folder 'app.exe') -or $link.Arguments -cnotmatch '^--workspace [0-9a-f-]{36}$') {
+                    throw 'Unexpected workspace shortcut target or arguments'
+                }
+                $second = Start-Process $link.TargetPath -ArgumentList $link.Arguments -WindowStyle Hidden -PassThru
+                if (!$second.WaitForExit(10000) -or $second.ExitCode -ne 0) { throw 'Workspace activation failed' }
+            }
+        }
         if (Test-Path $env:YUUTERM_CAPTURE_REPORT) {
             try { $report = Get-Content $env:YUUTERM_CAPTURE_REPORT -Raw | ConvertFrom-Json } catch { $report = $null }
             if ($report -and -not $report.passed) { throw 'Native fixture checks failed; report retained' }
@@ -102,10 +116,22 @@ try {
             if (Test-Path -LiteralPath (Join-Path $tree $link)) { throw "Directory download followed or copied $link" }
         }
     }
-    [pscustomobject]@{ Passed = $true; Checks = $report.checks.Count; Folder = $folder }
+    $count = $report.checks.Count
+    if ($Scope -eq 'workspaces') {
+        if (!$second) { throw 'Shortcut activation was not exercised' }
+        $env:YUUTERM_CAPTURE_SCOPE = 'workspaces-restart'
+        $env:YUUTERM_CAPTURE = Join-Path $folder 'restart.png'
+        $env:YUUTERM_CAPTURE_REPORT = Join-Path $folder 'restart.json'
+        $app = Start-Process $link.TargetPath -ArgumentList $link.Arguments -WindowStyle Hidden -PassThru
+        if (!$app.WaitForExit(30000) -or $app.ExitCode -ne 0) { throw 'Cold workspace launch failed' }
+        $restart = Get-Content $env:YUUTERM_CAPTURE_REPORT -Raw | ConvertFrom-Json
+        if (!$restart.passed -or !(Test-Path $env:YUUTERM_CAPTURE)) { throw 'Cold workspace restore failed' }
+        $count += $restart.checks.Count
+    }
+    [pscustomobject]@{ Passed = $true; Checks = $count; Folder = $folder }
 }
 finally {
-    foreach ($process in @($app, $fixture)) {
+    foreach ($process in @($second, $app, $fixture)) {
         if ($process -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
     }
     # Exact generated files only; reports, profiles and staged/recovery work stay.

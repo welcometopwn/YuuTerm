@@ -5,7 +5,7 @@ RDP, VNC, Telnet, serial ports and local shells, all in one window.
 
 ![YuuTerm with a project overview and terminal themes in two local sessions](docs/images/yuuterm.png)
 
-This is an early preview and most of it was vibe-coded, so expect bugs.
+Heavily vibe-coded. This is a preview, so expect bugs.
 
 ## Features
 
@@ -16,7 +16,9 @@ This is an early preview and most of it was vibe-coded, so expect bugs.
 - **SFTP file browser** next to the SSH terminal: upload, download, rename,
   permissions (rwx/octal), and editing in your own editor with upload on save
 - **X11 forwarding** over SSH with a bundled X server
-- **Layout:** tabs, split panes and pop-out terminal windows
+- **Layout:** reorderable tabs, resizable split panes, pop-out terminals,
+  saved workspaces and native RDP full screen
+- **Backups:** export sessions and saved passwords in an encrypted file
 - **Broadcast:** type into several sessions at once
 - **Terminal:** comes in different themes, with keyword highlighting, search and
   session logs
@@ -34,8 +36,10 @@ unknown publisher. If WebView2 is missing, Windows asks you to install it.
 Settings stay on your PC, and saved passwords go into the Windows Credential
 Manager. The portable version keeps its settings next to the exe.
 
-Once per start, YuuTerm asks GitHub whether a newer release exists and only tells
-you; it never downloads or installs anything. Turn it off in Settings > General.
+YuuTerm checks GitHub at startup and shows release notes once per version.
+Turn this off in Settings > General. Open Settings > About to check manually.
+Installed copies can download a verified update on request and install it
+when you quit. Portable copies link to the release page.
 
 ## Building
 

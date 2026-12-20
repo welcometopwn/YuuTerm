@@ -51,9 +51,9 @@ pub fn publish(
     Ok(())
 }
 
-fn activate(record: [u8; 32]) -> bool {
+fn activate(record: [u8; 32]) -> Option<HWND> {
     if &record[..8] != b"YuuTerm1" {
-        return false;
+        return None;
     }
     let pid = u32::from_le_bytes(record[8..12].try_into().unwrap());
     let created = u64::from_le_bytes(record[24..].try_into().unwrap());
@@ -63,7 +63,7 @@ fn activate(record: [u8; 32]) -> bool {
         let owner_thread = GetWindowThreadProcessId(hwnd, Some(&mut window_pid));
         // A persisted HWND/PID can be reused after a crash. Check process birth too.
         if window_pid != pid || creation(pid) != Some(created) {
-            return false;
+            return None;
         }
         let _ = AllowSetForegroundWindow(pid);
         if IsIconic(hwnd).as_bool() {
@@ -91,20 +91,22 @@ fn activate(record: [u8; 32]) -> bool {
             }
         }
     }
-    true
+    Some(hwnd)
 }
 
 /// Secondary startup waits at most eight seconds for the primary's window.
-/// Launch arguments are deliberately not forwarded (no implicit connections).
-pub fn enter(settings: &Path) -> io::Result<Option<Lease>> {
+pub fn enter(settings: &Path, workspace: Option<&str>) -> io::Result<Option<Lease>> {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         if let Some(lease) = instance::acquire(settings)? {
             return Ok(Some(lease));
         }
         if let Ok(record) = instance::read_record(settings)
-            && activate(record)
+            && let Some(hwnd) = activate(record)
         {
+            if let Some(id) = workspace {
+                crate::workspaces::forward(hwnd, id)?;
+            }
             return Ok(None);
         }
         if Instant::now() >= deadline {
@@ -136,11 +138,11 @@ mod tests {
     use super::*;
     #[test]
     fn invalid_and_stale_records_never_activate() {
-        assert!(!activate([0; 32]));
+        assert!(activate([0; 32]).is_none());
         let mut record = [0; 32];
         record[..8].copy_from_slice(b"YuuTerm1");
         record[8..12].copy_from_slice(&std::process::id().to_le_bytes());
         record[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
-        assert!(!activate(record));
+        assert!(activate(record).is_none());
     }
 }

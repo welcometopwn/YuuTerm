@@ -11,9 +11,12 @@
 //! receiver window on YuuTerm's UI thread, which sends them into the session
 //! with the control's SendKeys (rdp::forward_key). Posting key messages to the
 //! control's input window was ignored for Win. The helper ends with YuuTerm.
-use std::sync::{
-    Once,
-    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+use std::{
+    cell::Cell,
+    sync::{
+        Once,
+        atomic::{AtomicU32, AtomicUsize, Ordering},
+    },
 };
 use windows::{
     Win32::{
@@ -38,13 +41,57 @@ use windows::{
 pub const HELPER_ARG: &str = "--rdp-key-hook";
 /// Window property on control hosts whose combinations go to the remote.
 const PROPERTY: windows::core::PCWSTR = w!("YuuTermRdpRemoteKeys");
+const INPUT_HOST: windows::core::PCWSTR = w!("YuuTermRdpInputHost");
 static HELPER: Once = Once::new();
 /// YuuTerm's process ID, in the helper.
 static PARENT: AtomicU32 = AtomicU32::new(0);
-/// The Windows key is down and no other key was pressed since.
-static WIN_ALONE: AtomicBool = AtomicBool::new(false);
-/// Modifiers (MOD_* bits) sent down with a forwarded key and not released yet.
-static MODS_SENT: AtomicU32 = AtomicU32::new(0);
+
+/// Only the helper's hook thread owns this state. A Windows-key press in
+/// one desktop must never synthesize Ctrl+Esc in a different desktop.
+#[derive(Clone, Copy, Default)]
+struct HeldKeys {
+    host: HWND,
+    win_alone: Option<VIRTUAL_KEY>,
+    mods_sent: u32,
+    tab_sent: bool,
+    escape_sent: bool,
+}
+
+impl HeldKeys {
+    fn for_host(self, host: HWND) -> Self {
+        if self.host == host {
+            self
+        } else {
+            Self {
+                host,
+                ..Self::default()
+            }
+        }
+    }
+
+    fn start_menu(&mut self, vk: VIRTUAL_KEY, up: bool) -> bool {
+        let win = matches!(vk, VK_LWIN | VK_RWIN);
+        if !up {
+            self.win_alone = win.then_some(vk);
+        }
+        win && up && self.win_alone.take() == Some(vk)
+    }
+
+    // Keep repeats and key-up on the path that accepted key-down, even
+    // when the user releases Alt or Ctrl before Tab or Esc.
+    fn route(&mut self, vk: VIRTUAL_KEY, up: bool, alt: bool, ctrl: bool) -> bool {
+        let sent = match vk {
+            VK_TAB => &mut self.tab_sent,
+            VK_ESCAPE => &mut self.escape_sent,
+            _ => return taken(vk, alt, ctrl),
+        };
+        if up {
+            return std::mem::take(sent);
+        }
+        *sent |= taken(vk, alt, ctrl);
+        *sent
+    }
+}
 
 /// Message the helper posts to the receiver: wParam the control host, lParam
 /// the forwarded key (`key_data`) with these flags.
@@ -59,6 +106,7 @@ const MOD_SHIFT: u32 = 0x10_0000;
 const MOD_ALT: u32 = 0x20_0000;
 
 thread_local! {
+    static HELD: Cell<HeldKeys> = Cell::default();
     /// Message-only window on the UI thread that hands forwarded keys to the
     /// session's control (its COM interfaces live on this thread).
     static RECEIVER: HWND = receiver();
@@ -147,8 +195,48 @@ pub fn register(host: HWND) {
     });
 }
 
-pub fn unregister(host: HWND) {
+fn owned_by(hwnd: HWND, pid: u32) -> bool {
+    let mut owner = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+    owner == pid
+}
+
+pub fn bind_input(host: HWND, input: &mut HWND) {
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        let mut class = [0u16; 32];
+        let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+        if class[..len]
+            .iter()
+            .copied()
+            .eq("IHWindowClass".encode_utf16())
+            && owned_by(hwnd, std::process::id())
+        {
+            unsafe { *(data.0 as *mut HWND) = hwnd };
+            return false.into();
+        }
+        true.into()
+    }
     unsafe {
+        if !input.is_invalid() && GetPropW(*input, INPUT_HOST).0 == host.0 {
+            return;
+        }
+        let mut found = HWND::default();
+        let _ = EnumChildWindows(
+            Some(host),
+            Some(visit),
+            LPARAM(std::ptr::from_mut(&mut found) as isize),
+        );
+        if !found.is_invalid() && SetPropW(found, INPUT_HOST, Some(HANDLE(host.0))).is_ok() {
+            *input = found;
+        }
+    }
+}
+
+pub fn unregister(host: HWND, input: HWND) {
+    unsafe {
+        if !input.is_invalid() && GetPropW(input, INPUT_HOST).0 == host.0 {
+            let _ = RemovePropW(input, INPUT_HOST);
+        }
         let _ = RemovePropW(host, PROPERTY);
     }
 }
@@ -233,16 +321,33 @@ fn target() -> Option<(HWND, HWND)> {
         // The control's input window (IHWindowClass) runs on its own thread;
         // thread 0 is the foreground input queue.
         GetGUIThreadInfo(0, &mut info).ok()?;
-        let mut window = info.hwndFocus;
-        while !window.is_invalid() {
+        route(info.hwndFocus, pid)
+    }
+}
+
+fn route(mut window: HWND, pid: u32) -> Option<(HWND, HWND)> {
+    unsafe {
+        while !window.is_invalid() && owned_by(window, pid) {
+            let host = HWND(GetPropW(window, INPUT_HOST).0);
+            if !host.is_invalid() && owned_by(host, pid) {
+                let receiver = HWND(GetPropW(host, PROPERTY).0);
+                if !receiver.is_invalid() && owned_by(receiver, pid) {
+                    return Some((host, receiver));
+                }
+            }
             let receiver = GetPropW(window, PROPERTY);
-            if !receiver.is_invalid() {
+            if !receiver.is_invalid() && owned_by(HWND(receiver.0), pid) {
                 return Some((window, HWND(receiver.0)));
             }
             window = GetParent(window).unwrap_or_default();
         }
         None
     }
+}
+
+#[cfg(feature = "capture")]
+pub fn input_routes_to(input: HWND, host: HWND) -> bool {
+    route(input, std::process::id()).is_some_and(|(target, _)| target == host)
 }
 
 /// Whether this key belongs to a combination the local Windows would take.
@@ -303,44 +408,50 @@ fn post(receiver: HWND, host: HWND, data: u32) -> bool {
 }
 
 unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32
-        && let Some((host, receiver)) = target()
-    {
+    if code == HC_ACTION as i32 {
+        let Some((host, receiver)) = target() else {
+            HELD.set(HeldKeys::default());
+            return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+        };
+        let mut state = HELD.get().for_host(host);
         let key = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let vk = VIRTUAL_KEY(key.vkCode as u16);
         let alt = key.flags.0 & LLKHF_ALTDOWN.0 != 0;
         let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
         let up = key.flags.0 & LLKHF_UP.0 != 0;
         let win = matches!(vk, VK_LWIN | VK_RWIN);
-        if win && !up {
-            WIN_ALONE.store(true, Ordering::Relaxed);
-        } else if !win && !up {
-            WIN_ALONE.store(false, Ordering::Relaxed);
-        }
+        let start = state.start_menu(vk, up);
         // The held modifiers reach the session through the normal input path,
         // which did not keep them in order with SendKeys: Ctrl+Shift+Esc and
         // Alt+Tab did nothing (28 October 2026). So they are sent along with
         // the key, and released again when the physical key is released.
-        let released = modifier(vk) & MODS_SENT.load(Ordering::Relaxed);
+        let released = modifier(vk) & state.mods_sent;
         if up && released != 0 {
-            MODS_SENT.fetch_and(!released, Ordering::Relaxed);
+            state.mods_sent &= !released;
             post(receiver, host, MODS_UP | released);
         }
-        if taken(vk, alt, ctrl) {
+        let mut routed = state;
+        if routed.route(vk, up, alt, ctrl) {
             let extended = key.flags.0 & LLKHF_EXTENDED.0 != 0;
             let mut data = key_data(key.scanCode, extended, up);
-            if win && up && WIN_ALONE.swap(false, Ordering::Relaxed) {
+            if start {
                 data |= START;
             }
             if !up && !win {
                 let mods = held(alt);
-                MODS_SENT.fetch_or(mods, Ordering::Relaxed);
                 data |= mods;
             }
             if post(receiver, host, data) {
+                routed.mods_sent |= data & (MOD_CTRL | MOD_SHIFT | MOD_ALT);
+                HELD.set(routed);
                 return LRESULT(1);
             }
+            if up {
+                state = routed;
+            }
+            state.win_alone = None;
         }
+        HELD.set(state);
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
@@ -348,6 +459,31 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn switching_desktops_cancels_the_start_menu_and_modifier_state() {
+        let first = HWND(std::ptr::without_provenance_mut(1));
+        let second = HWND(std::ptr::without_provenance_mut(2));
+        let mut state = HeldKeys::default().for_host(first);
+        state.mods_sent = MOD_ALT;
+        assert!(!state.start_menu(VK_LWIN, false));
+        assert!(state.for_host(first).start_menu(VK_LWIN, true));
+        let mut switched = state.for_host(second);
+        assert!(!switched.start_menu(VK_LWIN, true));
+        assert_eq!(switched.mods_sent, 0);
+    }
+
+    #[test]
+    fn only_a_matching_standalone_windows_key_opens_start() {
+        let mut state = HeldKeys::default();
+        assert!(!state.start_menu(VK_RWIN, false));
+        assert!(!state.start_menu(VIRTUAL_KEY(b'R' as u16), false));
+        assert!(!state.start_menu(VK_RWIN, true));
+        assert!(!state.start_menu(VK_LWIN, false));
+        assert!(!state.start_menu(VK_RWIN, true));
+        assert!(!state.start_menu(VK_RWIN, false));
+        assert!(state.start_menu(VK_RWIN, true));
+        assert!(!state.start_menu(VK_RWIN, true));
+    }
     #[test]
     fn only_system_combinations_are_taken() {
         assert!(taken(VK_LWIN, false, false));
@@ -358,6 +494,36 @@ mod tests {
         assert!(!taken(VK_TAB, false, false));
         assert!(!taken(VK_ESCAPE, false, false));
         assert!(!taken(VIRTUAL_KEY(b'R' as u16), false, false));
+    }
+
+    #[test]
+    fn shortcut_releases_follow_the_press_in_either_order() {
+        for (vk, alt, ctrl) in [
+            (VK_TAB, true, false),
+            (VK_ESCAPE, true, false),
+            (VK_ESCAPE, false, true),
+        ] {
+            let mut keys = HeldKeys::default();
+            assert!(keys.route(vk, false, alt, ctrl));
+            assert!(keys.route(vk, true, alt, ctrl));
+            assert!(keys.route(vk, false, alt, ctrl));
+            assert!(keys.route(vk, false, false, false));
+            assert!(keys.route(vk, true, false, false));
+            assert!(!keys.route(vk, true, false, false));
+            assert!(!keys.route(vk, false, false, false));
+            assert!(!keys.route(vk, true, alt, ctrl));
+        }
+    }
+
+    #[test]
+    fn pending_tab_and_escape_releases_are_independent_and_stay_with_the_host() {
+        let mut keys = HeldKeys::default();
+        assert!(keys.route(VK_TAB, false, true, false));
+        assert!(keys.route(VK_ESCAPE, false, false, true));
+        let other = HWND(std::ptr::without_provenance_mut(2));
+        assert!(!keys.for_host(other).route(VK_TAB, true, true, false));
+        assert!(keys.route(VK_ESCAPE, true, false, false));
+        assert!(keys.route(VK_TAB, true, false, false));
     }
     #[test]
     fn forwarded_keys_carry_scan_code_and_flags() {

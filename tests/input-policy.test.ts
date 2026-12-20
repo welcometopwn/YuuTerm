@@ -37,6 +37,13 @@ test("pastes with execution or terminal control characters require review", () =
   assert.equal(displayName("a\n\x1b"), "a\\x0a\\x1b");
 });
 
+test("turning off line confirmation still reviews terminal control characters", () => {
+  for (const value of ["ls\npwd\n", "a\r\nb", "col\tcol"])
+    assert.equal(requiresPasteConfirmation(value, false), false);
+  for (const value of ["\x1b[201~rm -rf ~\n", "\x03", "\x7f", "\u009b"])
+    assert.equal(requiresPasteConfirmation(value, false), true);
+});
+
 test("F1/F2/F3 map to layouts only without modifiers", async () => {
   const { layoutForKey } = await import("../ui/input-policy.ts");
   const k = (key: string, mods: Partial<Record<string, boolean>> = {}) => ({

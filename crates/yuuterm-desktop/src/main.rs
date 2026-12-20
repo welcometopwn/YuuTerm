@@ -13,6 +13,7 @@ use yuuterm_ssh::{Command, Engine, FileEntry, LiveSession, Snapshot, TrustPrompt
 pub mod credentials;
 mod file_ui;
 mod highlight_import;
+mod installer_update;
 mod ipc_origin;
 mod log_rotation;
 mod moba_icons;
@@ -30,6 +31,7 @@ mod rdp_live;
 mod rdp_probe;
 mod rdp_relay;
 mod session_actions;
+mod session_backup;
 mod session_transfer;
 mod single_instance;
 mod telnet_external_capture;
@@ -38,6 +40,7 @@ mod vnc;
 mod vnc_real_capture;
 mod window_state;
 mod windows_openssh_capture;
+mod workspaces;
 mod x11_desktop;
 
 fn rdp_live_enabled() -> bool {
@@ -203,6 +206,8 @@ struct SessionMeta {
     trust: Option<TrustPrompt>,
     path: String,
     files_status: String,
+    sftp_waiting: bool,
+    connection_lost: bool,
     files: Option<Vec<FileEntry>>,
 }
 #[derive(Serialize)]
@@ -1054,6 +1059,7 @@ fn save_appearance(
     update_check: Option<bool>,
     ssh_commands: Option<Vec<config::CommandCategory>>,
     rdp_commands: Option<Vec<config::CommandCategory>>,
+    behavior: Option<config::Behavior>,
 ) -> Result<Preferences, String> {
     main_only(&window)?;
     let mut c = lock(&state.config)?;
@@ -1091,12 +1097,22 @@ fn save_appearance(
     if let Some(layout) = rdp_commands {
         candidate.rdp_commands = layout;
     }
+    if let Some(behavior) = behavior {
+        candidate.behavior = behavior;
+    }
     candidate.validate()?;
     if !capture_only {
         config::save(&candidate)?;
     }
+    state.engine.set_options(ssh_options(&candidate.behavior));
     c.prefs = candidate.clone();
     Ok(candidate)
+}
+fn ssh_options(behavior: &config::Behavior) -> yuuterm_ssh::SshOptions {
+    yuuterm_ssh::SshOptions {
+        keepalive_secs: behavior.keepalive_secs,
+        sftp_on_demand: behavior.sftp_on_demand,
+    }
 }
 #[tauri::command]
 fn set_update_check(
@@ -1436,6 +1452,8 @@ fn meta(s: Snapshot, files: Option<Vec<FileEntry>>) -> SessionMeta {
         trust: s.trust,
         path: s.path,
         files_status: s.files_status,
+        sftp_waiting: s.sftp_waiting,
+        connection_lost: s.connection_lost,
         files,
     }
 }
@@ -1519,17 +1537,22 @@ fn capture_scope(window: WebviewWindow, state: State<Backend>) -> Result<String,
             | "telnet-external"
             | "logging"
             | "transfer"
+            | "splits"
+            | "workspaces"
+            | "workspaces-restart"
             | "performance"
             | "pollwait"
             | "icons"
             | "about"
             | "commands"
+            | "changelog"
             | "settings-layout"
             | "popout"
             | "session-layout"
             | "qol"
             | "vnc"
             | "rdp"
+            | "rdp-splits"
             | "gateway-rdp"
             | "rdp-hold"
             | "rdp-refused"
@@ -1583,6 +1606,7 @@ fn capture_report(
         let rdp = matches!(
             std::env::var("YUUTERM_CAPTURE_SCOPE").as_deref(),
             Ok("rdp"
+                | "rdp-splits"
                 | "gateway-rdp"
                 | "rdp-refused"
                 | "rdp-power"
@@ -1810,6 +1834,13 @@ fn capture_still(window: WebviewWindow, state: State<Backend>, name: String) -> 
             || !matches!(
                 std::env::var("YUUTERM_CAPTURE_SCOPE").as_deref(),
                 Ok("quick-connect"
+                    | "transfer"
+                    | "splits"
+                    | "workspaces"
+                    | "workspaces-restart"
+                    | "changelog"
+                    | "settings-layout"
+                    | "session-layout"
                     | "gateway-rdp"
                     | "local-terminal"
                     | "local-readme"
@@ -1961,6 +1992,21 @@ fn rdp_fixture() -> Result<Config, Box<dyn std::error::Error>> {
     )?;
     profile.credential_id = identity.as_local_metadata().to_owned();
     let mut profiles = vec![profile.clone()];
+    if std::env::var("YUUTERM_CAPTURE_SCOPE").as_deref() == Ok("rdp-splits") {
+        let mut ssh = Profile {
+            id: 2,
+            name: "SSH split fixture".into(),
+            protocol: yuuterm_core::Protocol::Ssh,
+            host: profile.host.clone(),
+            username: profile.username.clone(),
+            port: 22,
+            ..Default::default()
+        };
+        ssh.ssh.auth = yuuterm_core::SshAuth::KeyFile;
+        ssh.ssh.key_file = var("YUUTERM_RDP_FIXTURE_TOOLS_KEY")?;
+        ssh.validate()?;
+        profiles.push(ssh);
+    }
     if two {
         let mut second = profile.clone();
         second.id = 2;
@@ -2206,6 +2252,7 @@ fn backend() -> Result<Backend, Box<dyn std::error::Error>> {
     if matches!(
         std::env::var("YUUTERM_CAPTURE_SCOPE").as_deref(),
         Ok("rdp"
+            | "rdp-splits"
             | "gateway-rdp"
             | "rdp-hold"
             | "rdp-refused"
@@ -2224,9 +2271,11 @@ fn backend() -> Result<Backend, Box<dyn std::error::Error>> {
     ) {
         config = local_fixture()?;
     }
+    let engine = Engine::new(trust.clone())?;
+    engine.set_options(ssh_options(&config.prefs.behavior));
     Ok(Backend {
         vnc: vnc::DesktopVnc::new(trust.with_file_name("vnc-pins.json")),
-        engine: Engine::new(trust)?,
+        engine,
         config: Mutex::new(config),
         sessions: Mutex::new(BTreeMap::new()),
         edits: Mutex::new(BTreeMap::new()),
@@ -2258,15 +2307,18 @@ fn main() {
         rdp_keys::run_helper(&args[2]);
         return;
     }
-    let mut lease = match config::path().and_then(|path| single_instance::enter(&path)) {
-        Ok(Some(lease)) => lease,
-        Ok(None) => return,
-        Err(error) => {
-            single_instance::report(error);
-            std::process::exit(1);
-        }
-    };
+    let workspace = workspaces::argument(&args);
+    let mut lease =
+        match config::path().and_then(|path| single_instance::enter(&path, workspace.as_deref())) {
+            Ok(Some(lease)) => lease,
+            Ok(None) => return,
+            Err(error) => {
+                single_instance::report(error);
+                std::process::exit(1);
+            }
+        };
     tauri::Builder::default()
+        .manage(workspaces::Requests::new(workspace))
         .setup(move |app| {
             app.manage(backend()?);
             let _ = app.state::<Backend>().app.set(app.handle().clone());
@@ -2302,6 +2354,7 @@ fn main() {
                 window_state::restore_normal_position(&window, geometry);
             }
             app.manage(window_state::Tracker::new(&window, geometry));
+            workspaces::attach(&window)?;
             single_instance::publish(&mut lease, &window)?;
             app.manage(lease);
             Ok(())
@@ -2421,6 +2474,9 @@ fn main() {
             project_page::open_project_page,
             project_page::open_release_page,
             update_check::check_for_update,
+            installer_update::prepare_update,
+            installer_update::cancel_update,
+            installer_update::quit_for_update,
             set_update_check,
             change_group,
             bootstrap,
@@ -2431,6 +2487,10 @@ fn main() {
             vnc::vnc_input,
             vnc::vnc_close,
             session_transfer::profiles_export,
+            workspaces::workspace_shortcut,
+            workspaces::take_workspace_request,
+            session_transfer::profiles_backup_export,
+            session_transfer::profiles_backup_preview,
             session_transfer::profiles_import_preview,
             highlight_import::highlight_import_preview,
             session_transfer::profiles_import_cancel,
@@ -2505,8 +2565,13 @@ fn main() {
             capture_still,
             capture_metrics
         ])
-        .run(tauri::generate_context!())
-        .expect("YuuTerm desktop runtime failed");
+        .build(tauri::generate_context!())
+        .expect("YuuTerm desktop runtime failed")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                installer_update::on_exit();
+            }
+        });
 }
 
 /// Capture profiles may name SSH gateways only through the env-matched

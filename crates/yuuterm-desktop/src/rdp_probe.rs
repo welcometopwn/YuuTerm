@@ -251,7 +251,7 @@ fn create(parent: HWND, bounds: Bounds) -> std::result::Result<Host, String> {
     };
     host.policy = policy(&control)?;
     host.subscription = Some(
-        crate::rdp_events::Subscription::attach(&control, true)
+        crate::rdp_events::Subscription::attach(&control, true, 0)
             .map_err(|e| format!("RDP event subscription failed: {e}"))?,
     );
     host.control = Some(control);

@@ -1,14 +1,20 @@
-import { themeFor, themes } from "./themes";
+import { themeFor } from "./themes";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { X } from "lucide-react";
-import { SettingsTabs } from "./SettingsTabs";
+import { SettingsSidebar, sectionTitle } from "./SettingsSidebar";
+import { Toggle, ThemePicker, FontSize } from "./SettingsControls";
 import { Modal } from "./Modal";
 import { compileRegex } from "./highlight-policy";
 import { terminalFontChoices } from "./terminal-font";
 import { LocalShellSelect } from "./LocalShellSelect";
 import type { UpdateStatus } from "./UpdateNotice";
-import type { CursorStyle, Preferences } from "./types";
+import {
+  behaviorOf,
+  type Behavior,
+  type CursorStyle,
+  type Preferences,
+} from "./types";
 import { defaultHighlighting } from "./highlight-defaults";
 import { HighlightImport } from "./HighlightImport";
 import { TerminalPreview } from "./TerminalPreview";
@@ -17,12 +23,16 @@ import { layoutProblems, layoutToSave, resolveLayout } from "./ssh-commands";
 import { WINDOWS_CATALOG } from "./windows-commands";
 
 export function Appearance({
+  pendingUpdate,
+  onUpdate,
   preferences,
   canSave,
   onPreview,
   onClose,
   onSaved,
 }: {
+  pendingUpdate: UpdateStatus | null;
+  onUpdate: (s: UpdateStatus) => void;
   preferences: Preferences;
   canSave: boolean;
   onPreview: (draft: Preferences) => void;
@@ -45,6 +55,7 @@ export function Appearance({
   const saving = useRef(false);
   const [problem, setProblem] = useState("");
   const [confirmReset, setConfirmReset] = useState(false);
+  const [release, setRelease] = useState<UpdateStatus | null>(null);
   const [update, setUpdate] = useState<
     | { status: "checking" }
     | { status: "latest" }
@@ -56,13 +67,14 @@ export function Appearance({
     if (tab !== "about" || update) return;
     setUpdate({ status: "checking" });
     invoke<UpdateStatus>("check_for_update")
-      .then((s) =>
+      .then((s) => {
+        setRelease(s);
         setUpdate(
           s.available
             ? { status: "available", latest: s.latest }
             : { status: "latest" },
-        ),
-      )
+        );
+      })
       .catch((e) => setUpdate({ status: "error", message: String(e) }));
   }, [tab, update]);
   useEffect(() => onPreview(draft), [draft, onPreview]);
@@ -84,6 +96,15 @@ export function Appearance({
     draft.scrollback_lines > 10000
   )
     issues.push("Terminal history must be 0–10,000 lines.");
+  const behavior = behaviorOf(draft);
+  const setBehavior = (patch: Partial<Behavior>) =>
+    setDraft((p) => ({ ...p, behavior: { ...behaviorOf(p), ...patch } }));
+  if (
+    !Number.isInteger(behavior.keepalive_secs) ||
+    (behavior.keepalive_secs !== 0 &&
+      (behavior.keepalive_secs < 5 || behavior.keepalive_secs > 3600))
+  )
+    issues.push("SSH keepalive must be 0 (off) or 5–3600 seconds.");
   if (
     !Number.isFinite(draft.font_size) ||
     draft.font_size < 8 ||
@@ -140,6 +161,7 @@ export function Appearance({
           updateCheck: draft.update_check ?? true,
           sshCommands: layoutToSave(commands),
           rdpCommands: layoutToSave(rdpCommands, WINDOWS_CATALOG),
+          behavior,
         }),
       );
     } catch (e) {
@@ -149,28 +171,15 @@ export function Appearance({
       setBusy(false);
     }
   };
+  const theme = themeFor(draft.theme ?? "", draft.mocha);
   return (
     <Modal
       title="Settings"
-      className="settings-dialog"
+      heading={sectionTitle(tab)}
+      className="settings-dialog preferences"
       onClose={busy ? undefined : onClose}
     >
-      <SettingsTabs
-        prefix="settings"
-        label="Settings sections"
-        tabs={[
-          "appearance",
-          "general",
-          "highlighting",
-          "statistics",
-          "commands",
-          "about",
-        ]}
-        value={tab}
-        onChange={setTab}
-      />
-      {/* All panels share one grid cell, so the dialog keeps the height of
-          the tallest section instead of jumping between tabs. */}
+      <SettingsSidebar tab={tab} onSelect={setTab} />
       <div className="settings-panels">
         <div
           role="tabpanel"
@@ -178,29 +187,27 @@ export function Appearance({
           aria-labelledby="settings-tab-appearance"
           hidden={tab !== "appearance"}
         >
-          <fieldset className="settings-card">
-            <legend>Theme and font</legend>
-            <label>
-              Theme
-              <select
-                value={themeFor(draft.theme ?? "", draft.mocha).id}
-                onChange={(e) =>
-                  setDraft((p) => ({
-                    ...p,
-                    theme: e.target.value,
-                    mocha: e.target.value === "catppuccin-mocha",
-                  }))
-                }
-              >
-                {themes.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Terminal font
+          <TerminalPreview
+            theme={theme.terminal}
+            label={theme.label}
+            fontFamily={draft.font_family}
+            fontSize={draft.font_size}
+            cursorStyle={draft.cursor_style ?? "Block"}
+            blink={!draft.steady_cursor}
+          />
+          <ThemePicker
+            theme={theme}
+            onChange={(id) =>
+              setDraft((p) => ({
+                ...p,
+                theme: id,
+                mocha: id === "catppuccin-mocha",
+              }))
+            }
+          />
+          <div className="terminal-defaults">
+            <label className="preference-row" data-setting="Font family">
+              Font family
               <select
                 aria-label="Terminal font"
                 value={custom ? "custom" : draft.font_family}
@@ -222,8 +229,8 @@ export function Appearance({
               </select>
             </label>
             {custom && (
-              <label>
-                Font family
+              <label className="preference-row" data-setting="Custom font">
+                Custom font
                 <input
                   aria-label="Terminal font family"
                   value={draft.font_family}
@@ -234,51 +241,47 @@ export function Appearance({
                 />
               </label>
             )}
-            <label>
-              Font size
-              <input
-                aria-label="Default terminal font size"
-                type="number"
-                min={8}
-                max={32}
-                value={draft.font_size}
-                onChange={(e) =>
-                  setDraft((p) => ({ ...p, font_size: Number(e.target.value) }))
-                }
-              />
-            </label>
-          </fieldset>
-          <fieldset className="settings-card">
-            <legend>Cursor and history</legend>
-            <label>
-              Cursor
-              <select
+            <FontSize
+              size={draft.font_size}
+              onChange={(font_size) => setDraft((p) => ({ ...p, font_size }))}
+            />
+            <div className="preference-row" data-setting="Cursor shape">
+              Cursor shape
+              <div
+                className="cursor-choices"
+                role="group"
                 aria-label="Cursor style"
-                value={draft.cursor_style ?? "Block"}
-                onChange={(e) =>
-                  setDraft((p) => ({
-                    ...p,
-                    cursor_style: e.target.value as CursorStyle,
-                  }))
-                }
               >
-                <option value="Block">Block (▮)</option>
-                <option value="Underline">Underline (_)</option>
-                <option value="Bar">Bar (|)</option>
-              </select>
-            </label>
-            <label className="check-label">
-              <input
-                type="checkbox"
-                checked={!draft.steady_cursor}
-                onChange={(e) =>
-                  setDraft((p) => ({ ...p, steady_cursor: !e.target.checked }))
-                }
-              />
-              Blinking cursor
-            </label>
-            <label>
-              Terminal history (lines)
+                {(["Block", "Underline", "Bar"] as CursorStyle[]).map(
+                  (style) => (
+                    <button
+                      key={style}
+                      aria-pressed={(draft.cursor_style ?? "Block") === style}
+                      onClick={() =>
+                        setDraft((p) => ({ ...p, cursor_style: style }))
+                      }
+                    >
+                      {style}
+                    </button>
+                  ),
+                )}
+              </div>
+            </div>
+            <Toggle
+              label="Blinking cursor"
+              value={!draft.steady_cursor}
+              onChange={(blink) =>
+                setDraft((p) => ({ ...p, steady_cursor: !blink }))
+              }
+            />
+            <label
+              className="preference-row"
+              data-setting="Scrollback lines"
+              data-keywords="terminal history"
+            >
+              <span title="Set to 0 to keep only the visible screen.">
+                Scrollback lines
+              </span>
               <input
                 aria-label="Terminal history lines"
                 type="number"
@@ -294,20 +297,7 @@ export function Appearance({
                 }
               />
             </label>
-            <p className="muted">
-              Fewer lines discard older output; 0 keeps only the screen.
-            </p>
-          </fieldset>
-          <fieldset className="settings-card wide">
-            <legend>Preview</legend>
-            <TerminalPreview
-              theme={themeFor(draft.theme ?? "", draft.mocha).terminal}
-              fontFamily={draft.font_family}
-              fontSize={draft.font_size}
-              cursorStyle={draft.cursor_style ?? "Block"}
-              blink={!draft.steady_cursor}
-            />
-          </fieldset>
+          </div>
         </div>
         <div
           role="tabpanel"
@@ -315,34 +305,99 @@ export function Appearance({
           aria-labelledby="settings-tab-general"
           hidden={tab !== "general"}
         >
-          <fieldset className="settings-card">
-            <legend>Local terminal</legend>
-            <label>
-              Local terminal shell
-              <LocalShellSelect
-                label="Local terminal shell"
-                value={draft.local_shell ?? "PowerShell"}
-                onChange={(local_shell) =>
-                  setDraft((p) => ({ ...p, local_shell }))
-                }
-              />
-            </label>
-            <p className="muted">Default for new local sessions.</p>
-          </fieldset>
-          <fieldset className="settings-card">
-            <legend>Updates</legend>
-            <label className="check-label">
-              <input
-                type="checkbox"
-                aria-label="Check for updates at startup"
-                checked={draft.update_check ?? true}
-                onChange={(e) =>
-                  setDraft((p) => ({ ...p, update_check: e.target.checked }))
-                }
-              />
-              Check for updates at startup
-            </label>
-          </fieldset>
+          <h3>Local terminal</h3>
+          <label
+            className="preference-row"
+            data-setting="Default shell"
+            data-keywords="local terminal"
+          >
+            Default shell
+            <LocalShellSelect
+              label="Local terminal shell"
+              value={draft.local_shell ?? "PowerShell"}
+              onChange={(local_shell) =>
+                setDraft((p) => ({ ...p, local_shell }))
+              }
+            />
+          </label>
+          <h3>Connections</h3>
+          <Toggle
+            label="Show files after SSH login"
+            name="Show remote files when an SSH session connects"
+            value={behavior.files_on_connect}
+            onChange={(files_on_connect) => setBehavior({ files_on_connect })}
+          />
+          <Toggle
+            label="Connect SFTP on demand"
+            name="Connect SFTP only when Files is opened"
+            hint="Wait until you open Files to start the SFTP connection."
+            value={behavior.sftp_on_demand}
+            onChange={(sftp_on_demand) => setBehavior({ sftp_on_demand })}
+          />
+          <Toggle
+            label="Reconnect dropped SSH sessions"
+            name="Reconnect automatically when a connection is lost"
+            hint="Retry up to five times after 2–60 seconds. Commands are never replayed."
+            value={behavior.auto_reconnect}
+            onChange={(auto_reconnect) => setBehavior({ auto_reconnect })}
+          />
+          <Toggle
+            label="Confirm before closing a connected tab"
+            name="Ask before closing a tab with an active connection"
+            value={behavior.confirm_close_connected}
+            onChange={(confirm_close_connected) =>
+              setBehavior({ confirm_close_connected })
+            }
+          />
+          <label
+            className="preference-row"
+            data-setting="SSH keepalive interval"
+          >
+            <span>
+              SSH keepalive interval
+              <small>
+                Seconds between requests for new sessions. Set to 0 to disable.
+              </small>
+            </span>
+            <input
+              aria-label="SSH keepalive seconds"
+              type="number"
+              min={0}
+              max={3600}
+              step={5}
+              value={behavior.keepalive_secs}
+              onChange={(e) =>
+                setBehavior({ keepalive_secs: Number(e.target.value) })
+              }
+            />
+          </label>
+          <h3>Terminal input</h3>
+          <Toggle
+            label="Copy selected text automatically"
+            value={behavior.copy_on_select}
+            onChange={(copy_on_select) => setBehavior({ copy_on_select })}
+          />
+          <Toggle
+            label="Paste with right-click"
+            hint="Shift + right-click opens the terminal menu."
+            value={behavior.right_click_paste}
+            onChange={(right_click_paste) => setBehavior({ right_click_paste })}
+          />
+          <Toggle
+            label="Confirm multiline pastes"
+            name="Confirm pastes with line breaks"
+            hint="Other control characters always require confirmation."
+            value={behavior.paste_confirm}
+            onChange={(paste_confirm) => setBehavior({ paste_confirm })}
+          />
+          <h3>Updates</h3>
+          <Toggle
+            label="Check for updates at startup"
+            value={draft.update_check ?? true}
+            onChange={(update_check) =>
+              setDraft((p) => ({ ...p, update_check }))
+            }
+          />
         </div>
         <div
           role="tabpanel"
@@ -350,7 +405,10 @@ export function Appearance({
           aria-labelledby="settings-tab-highlighting"
           hidden={tab !== "highlighting"}
         >
-          <fieldset className="highlight-settings settings-card wide">
+          <fieldset
+            className="highlight-settings"
+            data-setting="Terminal highlighting"
+          >
             <legend>Terminal highlighting</legend>
             <label className="check-label">
               <input
@@ -488,47 +546,40 @@ export function Appearance({
           aria-labelledby="settings-tab-statistics"
           hidden={tab !== "statistics"}
         >
-          <fieldset className="statistics-settings settings-card">
-            <legend>Host statistics</legend>
-            <label className="check-label">
-              <input
-                type="checkbox"
-                aria-label="Show host statistics by default"
-                checked={draft.statistics.enabled}
-                onChange={(e) =>
-                  setDraft((p) => ({
-                    ...p,
-                    statistics: { ...p.statistics, enabled: e.target.checked },
-                  }))
-                }
-              />
-              Show host statistics by default
-            </label>
-            <p className="hint">
-              For SSH connections. Each session can override this setting.
-            </p>
-            <label>
-              Network rate unit
-              <select
-                aria-label="Network rate unit"
-                value={draft.statistics.network_unit}
-                onChange={(e) =>
-                  setDraft((p) => ({
-                    ...p,
-                    statistics: {
-                      ...p.statistics,
-                      network_unit: e.target
-                        .value as Preferences["statistics"]["network_unit"],
-                    },
-                  }))
-                }
-              >
-                <option value="Megabytes">MB/s — megabytes per second</option>
-                <option value="Kilobytes">kB/s — kilobytes per second</option>
-                <option value="Megabits">Mbit/s — megabits per second</option>
-              </select>
-            </label>
-          </fieldset>
+          <h3>SSH sessions</h3>
+          <Toggle
+            label="Show host statistics"
+            name="Show host statistics by default"
+            hint="Individual sessions can override this default."
+            value={draft.statistics.enabled}
+            onChange={(enabled) =>
+              setDraft((p) => ({
+                ...p,
+                statistics: { ...p.statistics, enabled },
+              }))
+            }
+          />
+          <label className="preference-row" data-setting="Network rate unit">
+            Network rate unit
+            <select
+              aria-label="Network rate unit"
+              value={draft.statistics.network_unit}
+              onChange={(e) =>
+                setDraft((p) => ({
+                  ...p,
+                  statistics: {
+                    ...p.statistics,
+                    network_unit: e.target
+                      .value as Preferences["statistics"]["network_unit"],
+                  },
+                }))
+              }
+            >
+              <option value="Megabytes">MB/s — megabytes per second</option>
+              <option value="Kilobytes">kB/s — kilobytes per second</option>
+              <option value="Megabits">Mbit/s — megabits per second</option>
+            </select>
+          </label>
         </div>
         <div
           role="tabpanel"
@@ -536,7 +587,12 @@ export function Appearance({
           aria-labelledby="settings-tab-commands"
           hidden={tab !== "commands"}
         >
-          <div className="ssh-actions command-set" role="radiogroup">
+          <div
+            className="ssh-actions command-set"
+            data-setting="Tool commands"
+            data-keywords="custom commands"
+            role="radiogroup"
+          >
             {(
               [
                 ["ssh", "SSH tools"],
@@ -576,7 +632,7 @@ export function Appearance({
             Terminal and remote session manager for Windows: SSH with a file
             browser, RDP, VNC, Telnet, serial ports and X11 forwarding.
           </p>
-          <dl>
+          <dl data-setting="Version and updates">
             <dt>Version</dt>
             <dd>
               {__YUUTERM_VERSION__}{" "}
@@ -591,20 +647,18 @@ export function Appearance({
                         ? `(new release ${update.latest} available)`
                         : `(update check failed: ${update.message})`}
               </span>
-              {update?.status === "available" && (
-                <>
-                  {" "}
-                  <button
-                    className="link-button"
-                    onClick={() =>
-                      void invoke("open_release_page").catch((e) =>
-                        setProblem(String(e)),
-                      )
-                    }
-                  >
-                    Open download page
-                  </button>
-                </>
+              {(pendingUpdate ||
+                (release && (release.available || release.current_notes))) && (
+                <button
+                  type="button"
+                  onClick={() => onUpdate(pendingUpdate ?? release!)}
+                >
+                  {pendingUpdate
+                    ? "Manage update"
+                    : release?.available
+                      ? "View update"
+                      : "What’s new"}
+                </button>
               )}
             </dd>
             <dt>Build</dt>
@@ -629,21 +683,21 @@ export function Appearance({
           </dl>
         </div>
       </div>
-      {(problem || issues.length > 0) && (
-        <p className="appearance-error" role="alert">
-          {problem || issues[0]}
-        </p>
-      )}
       <div className="dialog-actions">
+        {(problem || issues.length > 0) && (
+          <p className="appearance-error" role="alert">
+            {problem || issues[0]}
+          </p>
+        )}
+        <button disabled={busy} onClick={onClose}>
+          Cancel
+        </button>
         <button
           className="primary"
           disabled={!canSave || busy || issues.length > 0}
           onClick={() => void save()}
         >
           {busy ? "Saving…" : "Save settings"}
-        </button>
-        <button disabled={busy} onClick={onClose}>
-          Cancel
         </button>
       </div>
     </Modal>

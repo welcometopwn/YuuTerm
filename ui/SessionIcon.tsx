@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Terminal } from "lucide-react";
 import { normalizeIcon } from "./icon-normalization";
 
@@ -29,10 +29,12 @@ export function IconPicker({
   value,
   onChange,
   onBusy,
+  children,
 }: {
   value?: string;
   onChange: (icon: string) => void;
   onBusy: (busy: boolean) => void;
+  children: ReactNode;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const live = useRef(true);
@@ -48,10 +50,11 @@ export function IconPicker({
     };
   }, []);
   return (
-    <div className="icon-picker">
+    <div className="icon-picker session-summary" data-setting="Session icon">
       <span className="icon-preview">
         <SessionIcon icon={value} size={24} />
       </span>
+      {children}
       <input
         hidden
         ref={input}

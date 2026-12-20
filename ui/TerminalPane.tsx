@@ -14,6 +14,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { ArrowUp, ArrowDown, ExternalLink, X } from "lucide-react";
 import type {
+  Behavior,
   Live,
   Meta,
   Poll,
@@ -41,7 +42,6 @@ import { ContextMenu, type MenuState } from "./ContextMenu";
 export type HandOff = {
   /** Stops polling after the current chunks are written; returns the content. */
   take: () => Promise<string>;
-  /** Polls again after `take`. */
   resume: () => void;
 };
 
@@ -55,7 +55,6 @@ interface Props {
   /** Content written before the first output (pop-out start). */
   initial?: string;
   handOff?: MutableRefObject<HandOff | null>;
-  /** Window title of a pop-out opened from this pane. */
   title?: string;
   /** Opens the pop-out when the value increases. */
   popoutRequest?: number;
@@ -68,6 +67,7 @@ interface Props {
   steadyCursor?: boolean;
   theme: ITheme;
   highlighting: Highlighting;
+  behavior?: Behavior;
   onMeta: (id: number, m: Meta) => void;
   onLogging: (id: number, logging: OutputLogStatus | null) => void;
   onError: (error: string) => void;
@@ -353,7 +353,12 @@ export function TerminalPane(props: Props) {
         if (!stopped && !finished) term.paste(text);
         else fail("Original connection has closed; paste discarded.");
       };
-      if (requiresPasteConfirmation(text))
+      if (
+        requiresPasteConfirmation(
+          text,
+          current.current.behavior?.paste_confirm ?? true,
+        )
+      )
         current.current.onPaste(id, text, action);
       else action();
     };
@@ -756,11 +761,36 @@ export function TerminalPane(props: Props) {
           display: popped ? "none" : undefined,
         }}
         onMouseDown={() => current.current.onFocus()}
+        onMouseUp={(event) => {
+          const term = terminal.current;
+          if (
+            event.button !== 0 ||
+            !current.current.behavior?.copy_on_select ||
+            !term?.hasSelection()
+          )
+            return;
+          void navigator.clipboard
+            .writeText(term.getSelection())
+            .catch(current.current.onError);
+        }}
         onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
           const term = terminal.current;
           if (!term) return;
+          const meta = current.current.live.meta;
+          if (
+            current.current.behavior?.right_click_paste &&
+            !event.shiftKey &&
+            event.button === 2
+          ) {
+            if (meta?.connected && !meta.finished)
+              void navigator.clipboard
+                .readText()
+                .then(pasteText.current)
+                .catch(current.current.onError);
+            return;
+          }
           const bounds = event.currentTarget.getBoundingClientRect();
           setContextMenu({
             x: event.clientX || bounds.left + 12,

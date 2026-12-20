@@ -43,3 +43,22 @@ Var YuuTermRestartManagerResult
     Abort
   ${EndIf}
 !macroend
+
+; Allow the parent to finish shutting down before the normal running-app check.
+; Waiting never grants permission to bypass Restart Manager.
+!macro NSIS_HOOK_PREINSTALL
+  ${If} $UpdateMode = 1
+    Push $0
+    Push $1
+    ${GetOptions} $InstallerArgs "/WAITPID=" $0
+    ${IfNot} ${Errors}
+      System::Call 'kernel32::OpenProcess(i 0x100000, i 0, i r0) p .r1'
+      ${If} $1 != 0
+        System::Call 'kernel32::WaitForSingleObject(p r1, i 10000)'
+        System::Call 'kernel32::CloseHandle(p r1)'
+      ${EndIf}
+    ${EndIf}
+    Pop $1
+    Pop $0
+  ${EndIf}
+!macroend

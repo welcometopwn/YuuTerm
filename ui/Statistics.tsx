@@ -5,7 +5,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { memoryPair, networkRate } from "./statistics-format";
+import {
+  memoryPair,
+  networkRate,
+  STATISTICS_FAILURES_SHOWN,
+  statisticsRetryDelay,
+} from "./statistics-format";
 import type { StatisticsItem, StatisticsSettings } from "./types";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
@@ -178,6 +183,7 @@ export function Statistics({
     let timer: ReturnType<typeof setTimeout>;
     let previous: Sample | null = null;
     let previousAt = 0;
+    let failures = 0;
     const poll = async () => {
       try {
         const next = await invoke<Sample>("session_statistics", { id });
@@ -207,12 +213,19 @@ export function Statistics({
         hostname.current ??= next.hostname;
         setSample(next);
         setError("");
+        failures = 0;
         timer = setTimeout(() => void poll(), intervalMs);
       } catch (e) {
-        if (active) {
+        if (!active) return;
+        failures++;
+        if (failures >= STATISTICS_FAILURES_SHOWN) {
           setSample(null);
           setError(String(e));
         }
+        timer = setTimeout(
+          () => void poll(),
+          statisticsRetryDelay(failures, intervalMs),
+        );
       }
     };
     setSample(null);

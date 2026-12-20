@@ -18,8 +18,13 @@ export function displayName(name: string): string {
     (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`,
   );
 }
-export function requiresPasteConfirmation(text: string): boolean {
-  return /[\x00-\x1f\x7f-\x9f]/.test(text);
+export function requiresPasteConfirmation(
+  text: string,
+  confirmLines = true,
+): boolean {
+  return confirmLines
+    ? /[\x00-\x1f\x7f-\x9f]/.test(text)
+    : /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text);
 }
 export function assignPane(
   panes: (number | null)[],

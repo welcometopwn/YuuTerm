@@ -7,23 +7,35 @@ export async function checkQol(
   until: (p: () => boolean | Promise<boolean>, label: string) => Promise<void>,
   checks: string[],
 ) {
-  document.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click();
-  await until(
-    () => !!document.querySelector("#settings-panel-appearance select"),
-    "Appearance opens",
-  );
-  const theme = document.querySelector<HTMLSelectElement>(
-    "#settings-panel-appearance select",
-  )!;
-  theme.value = "catppuccin-mocha";
-  theme.dispatchEvent(new Event("change", { bubbles: true }));
-  Array.from(document.querySelectorAll<HTMLButtonElement>("dialog button"))
-    .find((b) => b.textContent?.trim() === "Save settings")!
-    .click();
-  await until(
-    () => !document.querySelector("dialog[open]"),
-    "Mocha is saved before reconnect",
-  );
+  const chooseTheme = async (id: string) => {
+    document
+      .querySelector<HTMLButtonElement>('[aria-label="Settings"]')!
+      .click();
+    const card = () =>
+      document.querySelector<HTMLButtonElement>(
+        `.theme-choices [data-theme="${id}"]`,
+      );
+    await until(
+      () => !!document.querySelector(".theme-choices button"),
+      `Settings open for ${id}`,
+    );
+    if (!card()) {
+      document
+        .querySelector<HTMLButtonElement>(".palette-heading button")!
+        .click();
+      await until(() => !!card(), `Theme gallery includes ${id}`);
+    }
+    card()!.click();
+    await until(
+      () => card()?.getAttribute("aria-pressed") === "true",
+      `${id} is selected`,
+    );
+    Array.from(document.querySelectorAll<HTMLButtonElement>("dialog button"))
+      .find((b) => b.textContent?.trim() === "Save settings")!
+      .click();
+    await until(() => !document.querySelector("dialog[open]"), `${id} saved`);
+  };
+  await chooseTheme("catppuccin-mocha");
   const pane = () =>
     document.querySelector<HTMLElement>('.pane[data-profile-id="1"]')!;
   const background = () => {
@@ -684,24 +696,6 @@ export async function checkQol(
   );
 
   // Each theme recolors app chrome and the live terminal; stills for the timeline.
-  const chooseTheme = async (id: string) => {
-    document
-      .querySelector<HTMLButtonElement>('[aria-label="Settings"]')!
-      .click();
-    await until(
-      () => !!document.querySelector("#settings-panel-appearance select"),
-      `Settings open for ${id}`,
-    );
-    const select = document.querySelector<HTMLSelectElement>(
-      "#settings-panel-appearance select",
-    )!;
-    select.value = id;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    Array.from(document.querySelectorAll<HTMLButtonElement>("dialog button"))
-      .find((b) => b.textContent?.trim() === "Save settings")!
-      .click();
-    await until(() => !document.querySelector("dialog[open]"), `${id} saved`);
-  };
   const rgb = (hex: string) =>
     `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
   for (const [id, surface] of [
@@ -725,4 +719,6 @@ export async function checkQol(
   }
   checks.push("Four more themes recolor app chrome and the live terminal");
   await chooseTheme("catppuccin-mocha");
+  const { checkBehavior } = await import("./fixture-behavior-checks");
+  await checkBehavior(until, checks);
 }

@@ -106,7 +106,32 @@ export interface Preferences {
   /** SSH tools layout; absent or empty keeps the built-in order. */
   ssh_commands?: CommandCategory[];
   rdp_commands?: CommandCategory[];
+  behavior?: Behavior;
 }
+export interface Behavior {
+  files_on_connect: boolean;
+  sftp_on_demand: boolean;
+  confirm_close_connected: boolean;
+  copy_on_select: boolean;
+  right_click_paste: boolean;
+  paste_confirm: boolean;
+  keepalive_secs: number;
+  auto_reconnect: boolean;
+}
+export const defaultBehavior: Behavior = {
+  files_on_connect: true,
+  sftp_on_demand: false,
+  confirm_close_connected: false,
+  copy_on_select: false,
+  right_click_paste: false,
+  paste_confirm: true,
+  keepalive_secs: 30,
+  auto_reconnect: false,
+};
+export const behaviorOf = (prefs: { behavior?: Partial<Behavior> }) => ({
+  ...defaultBehavior,
+  ...prefs.behavior,
+});
 export type CommandMode = "run" | "confirm" | "insert";
 export type CommandItem =
   | { kind: "builtin"; id: string }
@@ -165,6 +190,8 @@ export interface Meta {
   path: string;
   password_rejected?: boolean;
   files_status: string;
+  sftp_waiting?: boolean;
+  connection_lost?: boolean;
   files: FileEntry[] | null;
 }
 export interface Live {

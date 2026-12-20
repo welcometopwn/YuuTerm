@@ -1,9 +1,3 @@
-.restore-edits-offer {
-  position: fixed;
-  bottom: 8px;
-  right: 12px;
-  z-index: 15;
-}
 .restore-edits-list {
   max-height: 42vh;
   overflow: auto;

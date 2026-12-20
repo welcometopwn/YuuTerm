@@ -80,7 +80,19 @@ async fn main() -> anyhow::Result<()> {
         serde_json::to_vec_pretty(&profile)?,
     )?;
     println!("Loopback capture fixture ready");
-    if std::env::var("YUUTERM_FIXTURE_METRICS").as_deref() == Ok("1") {
+    if std::env::args().nth(3).as_deref() == Some("--workspace-rotation") {
+        let end = tokio::time::Instant::now() + std::time::Duration::from_secs(hold_seconds);
+        while tokio::time::Instant::now() < end {
+            if dir.join("before-key-rotation.png").is_file() {
+                fixture
+                    .rotate
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep_until(end).await;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    } else if std::env::var("YUUTERM_FIXTURE_METRICS").as_deref() == Ok("1") {
         // Optional server-side counters for external-client qualification. No
         // keys, input/output bytes or real connection profiles are recorded.
         let end = tokio::time::Instant::now() + std::time::Duration::from_secs(hold_seconds);

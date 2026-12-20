@@ -94,6 +94,20 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Profile>, String> {
 }
 
 pub fn merge(current: &Preferences, incoming: &[Profile]) -> Result<Preferences, String> {
+    merge_profiles(current, incoming, true)
+}
+
+/// Backups restore every profile as a new copy. Keep the order so each
+/// password can be bound to its own newly allocated destination.
+pub fn restore_copies(current: &Preferences, incoming: &[Profile]) -> Result<Preferences, String> {
+    merge_profiles(current, incoming, false)
+}
+
+fn merge_profiles(
+    current: &Preferences,
+    incoming: &[Profile],
+    skip_duplicates: bool,
+) -> Result<Preferences, String> {
     current.validate()?;
     if incoming.is_empty() || incoming.len() > 1000 {
         return Err("Import needs 1–1000 sessions within the saved-session limit".into());
@@ -102,7 +116,7 @@ pub fn merge(current: &Preferences, incoming: &[Profile]) -> Result<Preferences,
     let mut next = current.profiles.iter().map(|p| p.id).max().unwrap_or(0);
     for source in incoming {
         source.validate()?;
-        if candidate.profiles.iter().any(|p| same_bookmark(p, source)) {
+        if skip_duplicates && candidate.profiles.iter().any(|p| same_bookmark(p, source)) {
             continue;
         }
         if candidate.profiles.len() >= 1000 {

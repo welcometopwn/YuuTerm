@@ -47,6 +47,45 @@ pub struct Preferences {
     pub ssh_commands: Vec<CommandCategory>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rdp_commands: Vec<CommandCategory>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub behavior: Behavior,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Behavior {
+    pub files_on_connect: bool,
+    pub sftp_on_demand: bool,
+    pub confirm_close_connected: bool,
+    pub copy_on_select: bool,
+    pub right_click_paste: bool,
+    pub paste_confirm: bool,
+    pub keepalive_secs: u16,
+    pub auto_reconnect: bool,
+}
+
+impl Default for Behavior {
+    fn default() -> Self {
+        Self {
+            files_on_connect: true,
+            sftp_on_demand: false,
+            confirm_close_connected: false,
+            copy_on_select: false,
+            right_click_paste: false,
+            paste_confirm: true,
+            keepalive_secs: 30,
+            auto_reconnect: false,
+        }
+    }
+}
+
+impl Behavior {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.keepalive_secs != 0 && !(5..=3600).contains(&self.keepalive_secs) {
+            return Err("SSH keepalive must be off or 5–3600 seconds.".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -384,6 +423,7 @@ impl Preferences {
 
     pub fn validate(&self) -> Result<(), String> {
         self.highlighting.validate()?;
+        self.behavior.validate()?;
         validate_ssh_commands(&self.ssh_commands)?;
         validate_ssh_commands(&self.rdp_commands)?;
         if self.version != 1
@@ -827,6 +867,29 @@ mod tests {
                 .unwrap()
                 .update_check
         );
+    }
+
+    #[test]
+    fn behavior_defaults_stay_out_of_the_file_and_keepalive_is_bounded() {
+        let old = r#"{"version":1,"profiles":[],"mocha":false,"font_size":14.0}"#;
+        let mut p: Preferences = serde_json::from_str(old).unwrap();
+        assert_eq!(p.behavior, Behavior::default());
+        assert!(p.behavior.files_on_connect && p.behavior.paste_confirm);
+        assert_eq!(p.behavior.keepalive_secs, 30);
+        assert!(!serde_json::to_string(&p).unwrap().contains("behavior"));
+        p.behavior.sftp_on_demand = true;
+        p.behavior.keepalive_secs = 0;
+        assert!(p.validate().is_ok());
+        let again: Preferences = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(again.behavior, p.behavior);
+        let partial = r#"{"version":1,"profiles":[],"mocha":false,"font_size":14.0,"behavior":{"auto_reconnect":true}}"#;
+        let partial: Preferences = serde_json::from_str(partial).unwrap();
+        assert!(partial.behavior.auto_reconnect && partial.behavior.paste_confirm);
+        for invalid in [1, 4, 3601] {
+            p.behavior.keepalive_secs = invalid;
+            assert!(p.validate().is_err());
+        }
+        assert!(serde_json::from_str::<Behavior>(r#"{"unknown":true}"#).is_err());
     }
 
     #[test]

@@ -26,6 +26,7 @@ pub(crate) struct Handler {
     pub reply: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
     pub wake: Wake,
     pub cancel: tokio_util::sync::CancellationToken,
+    pub options: crate::SshOptions,
 }
 
 impl client::Handler for Handler {
@@ -152,6 +153,15 @@ impl std::fmt::Display for GatewayError {
 }
 impl std::error::Error for GatewayError {}
 
+#[derive(Debug)]
+pub(crate) struct ConnectionLost;
+impl std::fmt::Display for ConnectionLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Connection to the server was lost")
+    }
+}
+impl std::error::Error for ConnectionLost {}
+
 fn gateway_error(index: usize, label: &str, source: anyhow::Error) -> anyhow::Error {
     GatewayError {
         index,
@@ -172,6 +182,7 @@ impl Handler {
             reply: self.reply.clone(),
             wake: self.wake.clone(),
             cancel: self.cancel.clone(),
+            options: self.options,
         }
     }
 }
@@ -431,7 +442,8 @@ pub(crate) async fn run(
     let x11 = handler.x11.clone();
     #[cfg(feature = "startup-probe")]
     let mut probe = crate::startup::Probe::new(state);
-    let config = config();
+    let config = config(handler.options);
+    let sftp_on_demand = handler.options.sftp_on_demand;
     let gateways = connect_gateways(hops, &handler, state, &wake).await?;
     let total = gateways.len();
     let stream = match gateways.last() {
@@ -509,15 +521,38 @@ pub(crate) async fn run(
     let sftp_state = state.clone();
     let sftp_wake = wake.clone();
     let sftp_connection = connection.clone();
+    if sftp_on_demand {
+        state.send_modify(|s| {
+            s.files_status = "SFTP connects when Files is opened".into();
+            s.sftp_waiting = true;
+        });
+        wake();
+    }
     tasks.spawn(async move {
+        let mut file_rx = file_rx;
+        let first = if sftp_on_demand {
+            match file_rx.recv().await {
+                Some(request) => Some(request),
+                None => return,
+            }
+        } else {
+            None
+        };
         let result = async {
+            if first.is_some() {
+                sftp_state.send_modify(|s| {
+                    s.files_status = "Connecting SFTP…".into();
+                    s.sftp_waiting = false;
+                });
+                sftp_wake();
+            }
             let channel = tokio::time::timeout(
                 Duration::from_secs(10),
                 sftp_connection.channel_open_session(),
             )
             .await
             .context("SFTP channel open timed out")??;
-            sftp_loop(channel, file_rx, &sftp_state, sftp_wake.clone()).await
+            sftp_loop(channel, first, file_rx, &sftp_state, sftp_wake.clone()).await
         }
         .await;
         if let Err(e) = result {
@@ -537,6 +572,8 @@ pub(crate) async fn run(
     let windows_host = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let probe_slot = Arc::new(tokio::sync::Semaphore::new(1));
     let mut folder_cancel: Option<tokio_util::sync::CancellationToken> = None;
+    let mut exited = false;
+    let mut lost = false;
     loop {
         tokio::select! {
             _ = tasks.join_next(), if !tasks.is_empty() => {},
@@ -547,8 +584,9 @@ pub(crate) async fn run(
                         wake();
                     } else { terminal.process(&data); dirty = true; }
                 }
-                Some(ChannelMsg::ExitStatus { exit_status }) => { state.send_modify(|s| s.status = format!("Remote process exited ({exit_status})")); }
-                Some(ChannelMsg::Close) | None => break,
+                Some(ChannelMsg::ExitStatus { exit_status }) => { exited = true; state.send_modify(|s| s.status = format!("Remote process exited ({exit_status})")); }
+                Some(ChannelMsg::ExitSignal { .. }) => exited = true,
+                Some(ChannelMsg::Close) | None => { lost = !exited; break }
                 _ => {}
             },
             command = commands.recv() => match command {
@@ -632,6 +670,9 @@ pub(crate) async fn run(
     let _ = connection
         .disconnect(russh::Disconnect::ByApplication, "", "en")
         .await;
+    if lost {
+        return Err(ConnectionLost.into());
+    }
     Ok(())
 }
 
@@ -810,6 +851,7 @@ async fn request_success(channel: &mut russh::Channel<client::Msg>) -> Result<()
 
 async fn sftp_loop(
     mut channel: russh::Channel<client::Msg>,
+    mut pending: Option<crate::files::Request>,
     mut requests: mpsc::Receiver<crate::files::Request>,
     state: &watch::Sender<Snapshot>,
     wake: Wake,
@@ -831,10 +873,13 @@ async fn sftp_loop(
     // One read-only lookup per connection; unsupported/restricted servers retain IDs.
     let owners = crate::ownership::load(&sftp, "/etc/passwd").await;
     let groups = crate::ownership::load(&sftp, "/etc/group").await;
-    let mut next = Some(".".to_owned());
+    let mut next = pending.is_none().then(|| ".".to_owned());
     'browse: while let Some(path) = match next.take() {
         Some(p) => Some(p),
-        None => match requests.recv().await {
+        None => match match pending.take() {
+            Some(request) => Some(request),
+            None => requests.recv().await,
+        } {
             Some(crate::files::Request::Browse(path)) => Some(path),
             Some(crate::files::Request::BrowseWait {
                 path,
@@ -1038,12 +1083,13 @@ async fn read_directory(
     result
 }
 
-fn config() -> Arc<client::Config> {
+fn config(options: crate::SshOptions) -> Arc<client::Config> {
     Arc::new(client::Config {
         maximum_packet_size: 32768,
         window_size: 1024 * 1024,
         channel_buffer_size: 16,
-        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_interval: (options.keepalive_secs > 0)
+            .then(|| Duration::from_secs(options.keepalive_secs.into())),
         keepalive_max: 3,
         ..Default::default()
     })
@@ -1055,7 +1101,7 @@ async fn connect_gateways(
     state: &watch::Sender<Snapshot>,
     wake: &Wake,
 ) -> Result<Vec<(client::Handle<Handler>, String)>> {
-    let config = config();
+    let config = config(handler.options);
     // Gateways stay connected for the session; dropped after the target. A
     // refused or failed tunnel belongs to the gateway that was asked to open it.
     let mut gateways: Vec<(client::Handle<Handler>, String)> = Vec::with_capacity(hops.len());

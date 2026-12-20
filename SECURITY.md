@@ -25,11 +25,14 @@ fixes, and this is a one-person project, so I can't promise a response time.
 
 ## Privacy
 
-YuuTerm has no telemetry and doesn't check for updates. It only connects or
-transfers files when you tell it to. Windows itself and the WebView2 installer
-may talk to Microsoft under their own terms.
+YuuTerm has no telemetry. By default it requests the public release list
+from GitHub on startup. Disable this in Settings > General. Opening About
+also checks GitHub. Choosing Install on exit downloads the Windows installer
+and a detached signature. YuuTerm checks the signature against its embedded
+public key before staging and again before launch. The executable itself
+has no Windows publisher signature.
 
-Terminal logging is off by default; if you turn it on, logs can contain
-sensitive output. Clipboard sharing is set per connection type. Session exports
-contain hosts and settings, never passwords or trusted host keys. Saved
-passwords stay in the Windows Credential Manager.
+Terminal logs can contain sensitive output. Logging is off by default.
+Plain session exports omit passwords. Encrypted backups can include saved
+passwords. Protect both the file and its passphrase. Neither format transfers
+trusted host keys.

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Bootstrap, Profile } from "./types";
+import { sshAuthLabel } from "./SessionTransfer";
 export async function checkTransfer(
   ids: number[],
   until: (f: () => boolean | Promise<boolean>, name: string) => Promise<void>,
@@ -40,6 +41,88 @@ export async function checkTransfer(
   )
     throw new Error("Export cancel changed preferences");
   checks.push("Export cancel preserves all saved preferences");
+  await menu("Export encrypted backup");
+  await until(
+    () =>
+      !!document.querySelector('dialog[aria-label="Export encrypted backup"]'),
+    "Encrypted backup export opens a review before any file or password prompt",
+  );
+  const review = document.querySelector(
+    'dialog[aria-label="Export encrypted backup"]',
+  )!;
+  const text = review.textContent ?? "";
+  if (
+    !text.includes("at least 12 characters") ||
+    !text.includes("enter it twice") ||
+    !text.includes("user name field is ignored") ||
+    !text.includes("SSH key passphrases") ||
+    !button("Choose file and passphrase") ||
+    review.querySelector("input")
+  )
+    throw new Error("Encrypted backup review is incomplete or collects input");
+  // WebView2 completes the capture asynchronously. Keep the dialog painted.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await invoke("capture_still", { name: "encrypted-backup" });
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  button("Cancel").click();
+  await until(
+    () => !document.querySelector("dialog[open]"),
+    "Cancel dismisses encrypted backup review",
+  );
+  if (
+    JSON.stringify((await invoke<Bootstrap>("bootstrap")).prefs) !==
+    JSON.stringify(before)
+  )
+    throw new Error("Encrypted backup cancel changed preferences");
+  checks.push(
+    "Encrypted backup review explains the Windows passphrase prompt, collects nothing and cancels cleanly",
+  );
+  if (
+    sshAuthLabel("Password") !== "Password" ||
+    sshAuthLabel("KeyFile") !== "Private key file" ||
+    sshAuthLabel("WindowsAgent") !== "Windows SSH agent"
+  )
+    throw new Error("Import preview mislabels SSH authentication");
+  checks.push("Import preview labels SSH password authentication as Password");
+  await menu("Import encrypted backup");
+  await until(
+    () =>
+      !!document.querySelector('dialog[aria-label="Import encrypted backup"]'),
+    "Encrypted import opens a review for the synthetic backup",
+  );
+  const confirm = document.querySelector<HTMLInputElement>(
+    'dialog input[type="checkbox"]',
+  )!;
+  const restore = button("Import backup");
+  if (
+    !restore?.disabled ||
+    !confirm ||
+    confirm.checked ||
+    !document
+      .querySelector('[aria-label="Passwords to restore"]')
+      ?.textContent?.includes("1 saved password") ||
+    document.querySelectorAll(".session-import-list details").length !==
+      before.profiles.length
+  )
+    throw new Error("Missing encrypted backup confirmation or counts");
+  confirm.click();
+  await until(
+    () => !restore.disabled,
+    "Only explicit confirmation enables backup import",
+  );
+  button("Cancel").click();
+  await until(
+    () => !document.querySelector("dialog[open]"),
+    "Cancel discards the backup preview",
+  );
+  if (
+    JSON.stringify((await invoke<Bootstrap>("bootstrap")).prefs) !==
+    JSON.stringify(before)
+  )
+    throw new Error("Backup preview changed preferences");
+  checks.push(
+    "Cancelling a confirmed backup preview preserves all original sessions",
+  );
   await menu("Export sessions");
   await until(() => !!button("Export file"), "Export confirmation is explicit");
   button("Export file").click();

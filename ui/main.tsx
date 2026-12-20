@@ -5,6 +5,7 @@ import {
   useRef,
   Fragment,
   useState,
+  type ReactNode,
   type MouseEvent,
   type CSSProperties,
 } from "react";
@@ -25,6 +26,7 @@ import {
   Search,
   PanelLeft,
   LayoutGrid,
+  GripVertical,
   Columns2,
   Square,
   Terminal as TerminalIcon,
@@ -45,6 +47,8 @@ import {
   Route,
   ExternalLink,
   Zap,
+  Maximize,
+  Layers,
 } from "lucide-react";
 import { TerminalPane } from "./TerminalPane";
 import { terminalFontChoices } from "./terminal-font";
@@ -56,6 +60,7 @@ import {
   updateWorkspaceLayout,
 } from "./use-workspace-layout";
 import { toolsWidth } from "./workspace-layout";
+import { moveTab, tabDropSlot } from "./tab-order";
 import { connectionState } from "./connection-state";
 import { MoveToGroup } from "./MoveToGroup";
 import { ManageGroup } from "./ManageGroup";
@@ -68,10 +73,19 @@ import { RdpPane } from "./RdpPane";
 import { RdpTools } from "./RdpTools";
 import { SshTools, type StorageRequest } from "./SshTools";
 import { ToolsResizer } from "./ToolsResizer";
+import { SplitWorkspace } from "./SplitWorkspace";
 import { VncPane } from "./VncPane";
 import { VncSettings } from "./VncSettings";
 import { X11Settings } from "./X11Settings";
 import { Broadcast } from "./Broadcast";
+import { Workspaces } from "./Workspaces";
+import { useWorkspaceRequests } from "./use-workspace-requests";
+import {
+  planRestore,
+  readWorkspaces,
+  restoreSummary,
+  type SavedWorkspace,
+} from "./saved-workspaces";
 import { statisticsEnabled } from "./statistics-format";
 import { Statistics } from "./Statistics";
 import { ContextMenu, type MenuState } from "./ContextMenu";
@@ -82,6 +96,7 @@ import {
   statisticsItems,
   protocolLabel,
   sessionDetail,
+  behaviorOf,
   type Bootstrap,
   type Live,
   type Meta,
@@ -91,7 +106,7 @@ import {
   type RdpToolsSignIn,
 } from "./types";
 import { LocalShellSelect } from "./LocalShellSelect";
-import { UpdateNotice, type UpdateStatus } from "./UpdateNotice";
+import { UpdateNotice, startupNotice, type UpdateStatus } from "./UpdateNotice";
 import {
   parseDestination,
   explicitDestination,
@@ -109,7 +124,8 @@ import {
 import { EditMonitor } from "./EditMonitor";
 import { RestoreEdits } from "./RestoreEdits";
 import { Files } from "./Files";
-import { SettingsTabs } from "./SettingsTabs";
+import { SettingsSidebar, sectionTitle } from "./SettingsSidebar";
+import { TerminalPreview } from "./TerminalPreview";
 import { Modal } from "./Modal";
 import { Appearance } from "./Appearance";
 import { SessionTransfer } from "./SessionTransfer";
@@ -123,7 +139,8 @@ import {
   swapPane,
 } from "./input-policy";
 import "./style.css";
-import { applyChrome, themeFor, withTextColor } from "./themes";
+import "./settings.css";
+import { applyChrome, themeFor, withTextColor, type Theme } from "./themes";
 
 const initial: Preferences = {
   version: 1,
@@ -148,6 +165,7 @@ const initial: Preferences = {
 };
 type Paste = { id: number; text: string; send: () => void };
 const QUICK_GROUP = "Quick connect · not saved";
+const RECONNECT_DELAYS = [2, 5, 10, 30, 60];
 
 function App() {
   const workspaceLayout = useWorkspaceLayout();
@@ -185,11 +203,19 @@ function App() {
   const [rdpProbe, setRdpProbe] = useState(false);
   const [rdpLive, setRdpLive] = useState(false);
   const [appearance, setAppearance] = useState<Preferences | null>(null);
-  const [update, setUpdate] = useState<UpdateStatus | null>(null);
+  const [pendingUpdate, setPendingUpdate] = useState<
+    (UpdateStatus & { showCurrent?: boolean }) | null
+  >(null);
+  const queued = pendingUpdate?.latest ?? "";
+  const [update, setUpdate] = useState<
+    (UpdateStatus & { showCurrent?: boolean }) | null
+  >(null);
   const [editMonitoring, setEditMonitoring] = useState(false);
   const [autoUploadIds, setAutoUploadIds] = useState<number[]>([]);
   const [noticeBottom, setNoticeBottom] = useState(12);
   const [dispatchOpen, setDispatchOpen] = useState(false);
+  const [workspacesOpen, setWorkspacesOpen] = useState(false);
+  const [booted, setBooted] = useState(false);
   const [findRequest, setFindRequest] = useState({ id: 0, revision: 0 });
   const [popoutRequest, setPopoutRequest] = useState({ id: 0, revision: 0 });
   const [prefs, setPrefs] = useState(initial),
@@ -364,15 +390,41 @@ function App() {
         setRdpLive(b.rdp_live);
         setPrefs(b.prefs);
         setCanSave(b.can_save);
+        setBooted(true);
         if (!b.can_save && !b.fixture) setNotice(b.notice);
         setFixture(b.fixture);
         if (!b.fixture && b.prefs.update_check !== false)
           void invoke<UpdateStatus>("check_for_update")
-            .then((status) => status.available && setUpdate(status))
+            .then((status) => setUpdate(startupNotice(status)))
             .catch(() => {});
         if (b.fixture) {
           const scope = await invoke<string>("capture_scope");
           setFixtureScope(scope);
+          if (scope === "changelog")
+            setUpdate(
+              startupNotice({
+                current: "0.3.6",
+                latest: "0.3.6",
+                available: false,
+                installable: false,
+                notes: "",
+                current_notes: [
+                  "### Added",
+                  "- Schedule an update for the next time you quit YuuTerm.",
+                  "### Changed",
+                  "- Browse terminal themes with the arrow keys.",
+                  "- Updated dependencies: tauri 2.12.7.",
+                  "### Fixed",
+                  "- Restore the previous window size after closing maximized.",
+                  "### Security",
+                  "- Verify the installer signature before starting an update.",
+                  "### Removed",
+                  "- Skip the extra uninstall prompt during upgrades.",
+                  "**Full Changelog**: https://example.org",
+                ].join("\n"),
+              }),
+            );
+          if (scope === "workspaces-restart") return;
           if (scope === "ssh-password")
             void import("./fixture-rdp-checks")
               .then((m) => m.checkSshPassword())
@@ -401,6 +453,7 @@ function App() {
               : "files",
           );
           const ids = b.prefs.profiles.map((p) => p.id);
+          if (scope === "rdp-splits") ids.splice(1);
           setOpen(ids);
           setPanes(ids.slice(0, 4));
           setLayout(scope === "local-readme" ? 2 : ids.length === 1 ? 1 : 4);
@@ -443,6 +496,10 @@ function App() {
           )
             void import("./fixture-gateway-rdp")
               .then((m) => m.checkGatewayRdp())
+              .catch(error);
+          if (b.prefs.profiles[0]?.protocol === "Rdp" && scope === "rdp-splits")
+            void import("./fixture-rdp-splits")
+              .then((m) => m.checkRdpSplits(applyLayout))
               .catch(error);
           if (b.prefs.profiles[0]?.protocol === "Rdp" && scope === "rdp")
             void import("./fixture-rdp-checks")
@@ -546,6 +603,57 @@ function App() {
     }
   }, [fixture, fixtureScope, lives, prefs.profiles]);
   const isOpenTab = (id: number) => open.includes(id);
+  const tabStrip = useRef<HTMLElement>(null);
+  const tabDrag = useRef<{
+    id: number;
+    pointer: number;
+    x: number;
+    active: boolean;
+    slot: number | null;
+  } | null>(null);
+  const suppressTabClick = useRef(false);
+  const [tabDrop, setTabDrop] = useState<{ id: number; slot: number } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!tabDrop) return;
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      tabDrag.current = null;
+      setTabDrop(null);
+    };
+    window.addEventListener("keydown", cancel, true);
+    return () => window.removeEventListener("keydown", cancel, true);
+  }, [tabDrop !== null]);
+  const tabSlotAt = (x: number) => {
+    const strip = tabStrip.current;
+    if (!strip) return null;
+    const bounds = strip.getBoundingClientRect();
+    if (x < bounds.left + 24) strip.scrollLeft -= 16;
+    else if (x > bounds.right - 24) strip.scrollLeft += 16;
+    const centers = [
+      ...strip.querySelectorAll<HTMLElement>(".tab[data-tab-id]"),
+    ].map((tab) => {
+      const rect = tab.getBoundingClientRect();
+      return rect.left + rect.width / 2;
+    });
+    return tabDropSlot(centers, x);
+  };
+  const finishTabDrag = (event: React.PointerEvent, cancel = false) => {
+    const drag = tabDrag.current;
+    if (!drag || drag.pointer !== event.pointerId) return;
+    tabDrag.current = null;
+    setTabDrop(null);
+    if (!drag.active) return;
+    suppressTabClick.current = true;
+    setTimeout(() => (suppressTabClick.current = false));
+    if (!cancel && drag.slot !== null) {
+      const slot = drag.slot;
+      setOpen((order) => moveTab(order, drag.id, slot));
+    }
+  };
   const select = (id: number) => {
     setFocusRequest((n) => n + 1);
     setOpen((o) => (o.includes(id) ? o : [...o, id]));
@@ -598,6 +706,7 @@ function App() {
         ...a.filter((l) => l.profileId !== profileId),
         { id, profileId, protocol, telnetLineEditing },
       ]);
+      return id;
     } catch (e) {
       error(e);
     } finally {
@@ -620,7 +729,74 @@ function App() {
           ? invoke("rdp_session", { id: l.id, action: "disconnect" })
           : invoke("session_disconnect", { id: l.id })
     ).catch(error);
+  const reconnects = useRef(
+    new Map<
+      number,
+      { attempt: number; timer?: ReturnType<typeof setTimeout> }
+    >(),
+  );
+  const stopReconnect = (profileId: number) => {
+    clearTimeout(reconnects.current.get(profileId)?.timer);
+    reconnects.current.delete(profileId);
+  };
+  useEffect(
+    () => () =>
+      reconnects.current.forEach((entry) => clearTimeout(entry.timer)),
+    [],
+  );
+  const scheduleReconnect = (profileId: number) => {
+    const entry = reconnects.current.get(profileId) ?? { attempt: 0 };
+    clearTimeout(entry.timer);
+    const name =
+      prefsRef.current.profiles.find((p) => p.id === profileId)?.name ??
+      "Session";
+    if (entry.attempt >= RECONNECT_DELAYS.length) {
+      reconnects.current.delete(profileId);
+      setNotice(
+        `${name}: automatic reconnect stopped after ${RECONNECT_DELAYS.length} attempts`,
+        "error",
+      );
+      return;
+    }
+    const delay = RECONNECT_DELAYS[entry.attempt];
+    entry.attempt += 1;
+    setNotice(
+      `${name}: connection lost, reconnecting in ${delay} s (attempt ${entry.attempt} of ${RECONNECT_DELAYS.length})`,
+    );
+    entry.timer = setTimeout(() => {
+      if (
+        reconnects.current.get(profileId) !== entry ||
+        !openRef.current.includes(profileId)
+      ) {
+        stopReconnect(profileId);
+        return;
+      }
+      void start(profileId).then((id) => {
+        if (
+          id === undefined &&
+          reconnects.current.get(profileId) === entry &&
+          !liveRef.current.some(
+            (l) => l.profileId === profileId && !l.meta?.finished,
+          )
+        )
+          scheduleReconnect(profileId);
+      });
+    }, delay * 1000);
+    reconnects.current.set(profileId, entry);
+  };
+  const [closeAsk, setCloseAsk] = useState<number | null>(null);
+  const requestClose = (profileId: number) => {
+    const l = liveRef.current.find((l) => l.profileId === profileId);
+    if (
+      behaviorOf(prefsRef.current).confirm_close_connected &&
+      l?.meta?.connected &&
+      !l.meta.finished
+    )
+      setCloseAsk(profileId);
+    else void close(profileId);
+  };
   const close = async (profileId: number) => {
+    stopReconnect(profileId);
     const tools = liveRef.current.find(
       (l) => l.profileId === 2 ** 50 + profileId,
     );
@@ -660,13 +836,12 @@ function App() {
       // Show the last remaining tab; its files for a connected SSH session,
       // otherwise the session list (also when no tab is left: home screen).
       const nextLive = liveRef.current.find((v) => v.profileId === next);
-      setSide(
+      const nextHasFiles =
         nextLive?.protocol === "Ssh" &&
-          nextLive.meta?.connected &&
-          !nextLive.meta.finished
-          ? "files"
-          : "sessions",
-      );
+        nextLive.meta?.connected &&
+        !nextLive.meta.finished;
+      if (!nextHasFiles) setSide("sessions");
+      else if (behaviorOf(prefsRef.current).files_on_connect) setSide("files");
     }
     if (tools) await invoke("session_close", { id: tools.id }).catch(error);
     if (l) await closeLive(l).catch(error);
@@ -681,8 +856,25 @@ function App() {
       meta.connected &&
       !previous?.connected
     ) {
-      setSide("files");
+      if (behaviorOf(prefsRef.current).files_on_connect) setSide("files");
+      if (reconnects.current.has(owner)) {
+        stopReconnect(owner);
+        setNotice(
+          `${prefsRef.current.profiles.find((p) => p.id === owner)?.name ?? "Session"} reconnected`,
+          "success",
+        );
+      }
     }
+    if (
+      owner < 2 ** 50 &&
+      meta.protocol === "Ssh" &&
+      meta.finished &&
+      !previous?.finished &&
+      openRef.current.includes(owner) &&
+      (reconnects.current.has(owner) ||
+        (meta.connection_lost && behaviorOf(prefsRef.current).auto_reconnect))
+    )
+      scheduleReconnect(owner);
     // The file sidebar follows the focused SSH connection: when it ends, show
     // the sessions again instead of a stale or empty file list.
     if (
@@ -698,6 +890,65 @@ function App() {
     setLives((a) => a.map((l) => (l.id === id ? { ...l, logging } : l)));
   }, []);
   const focus = (index: number) => setFocused(index);
+  const focusDesktop = (index: number) => {
+    setFocused(index);
+    setFocusRequest((n) => n + 1);
+  };
+  const layoutRef = useRef({ panes, layout, focused });
+  layoutRef.current = { panes, layout, focused };
+  const restoreWorkspace = (workspace: SavedWorkspace) => {
+    const plan = planRestore(workspace, {
+      profiles: prefsRef.current.profiles,
+      open: openRef.current,
+      lives: liveRef.current.map((l) => ({
+        profileId: l.profileId,
+        finished: !!l.meta?.finished,
+      })),
+      viewportWidth: window.innerWidth,
+    });
+    if (!plan.restored.length) {
+      setNotice(restoreSummary(workspace.name, plan), "error");
+      return;
+    }
+    setWorkspacesOpen(false);
+    setOpen(plan.open);
+    setPanes(plan.panes);
+    setLayout(plan.layout);
+    setFocused(plan.focused);
+    setFocusRequest((n) => n + 1);
+    try {
+      updateWorkspaceLayout({
+        splits: plan.splits,
+        sidebarOpen: plan.sidebarOpen,
+        sidebarWidth: plan.sidebarWidth,
+      });
+    } catch (e) {
+      error(`Could not save workspace layout: ${e}`);
+    }
+    for (const id of plan.connect)
+      void start(
+        id,
+        prefsRef.current.profiles.find((p) => p.id === id)?.protocol,
+      );
+    setNotice(
+      restoreSummary(workspace.name, plan),
+      plan.skipped.length ? "info" : "success",
+    );
+  };
+  useWorkspaceRequests(booted, {
+    onRequest: (id) => {
+      const workspace = readWorkspaces(localStorage).find((w) => w.id === id);
+      if (workspace) restoreWorkspace(workspace);
+      else setNotice("The requested workspace no longer exists.", "error");
+    },
+    isBlocked: () => !!document.querySelector("dialog[open]"),
+    onDeferred: (id) => {
+      const name = readWorkspaces(localStorage).find((w) => w.id === id)?.name;
+      setNotice(
+        `${name ? `Workspace “${name}”` : "The requested workspace"} opens after the open dialog is closed.`,
+      );
+    },
+  });
   const applyLayout = (n: number) => {
     setLayout(n);
     setFocused((i) => Math.min(i, n - 1));
@@ -1376,8 +1627,11 @@ function App() {
                 onKeyDown={(e) => {
                   if (e.key !== "Enter") return;
                   e.preventDefault();
-                  if (quick) void quickConnect(filter);
-                  else if (matches.length === 1) {
+                  if (quick) {
+                    if (quick.protocol === "Rdp") e.currentTarget.blur();
+                    void quickConnect(filter);
+                  } else if (matches.length === 1) {
+                    if (matches[0].protocol === "Rdp") e.currentTarget.blur();
                     select(matches[0].id);
                     if (connectable(matches[0].protocol))
                       void start(matches[0].id);
@@ -1690,25 +1944,64 @@ function App() {
       </aside>
       <main className="main">
         <div className="workspace-bar">
-          <nav className="tabs">
-            {open.map((id) => {
+          <nav className="tabs" ref={tabStrip}>
+            {open.map((id, index) => {
               const p = prefs.profiles.find((p) => p.id === id);
               return (
                 p && (
                   <div
-                    className={`tab ${activeId === id ? "active" : ""}`}
+                    className={`tab ${activeId === id ? "active" : ""} ${tabDrop?.id === id ? "dragging" : ""} ${tabDrop?.slot === index ? "drop-before" : ""} ${tabDrop?.slot === open.length && index === open.length - 1 ? "drop-after" : ""}`}
                     key={id}
+                    data-tab-id={id}
                     onContextMenu={(event) => sessionMenu(event, p)}
                     onMouseDown={(event) => {
                       if (event.button === 1) event.preventDefault();
                     }}
+                    onPointerDown={(event) => {
+                      if (
+                        event.button !== 0 ||
+                        (event.target as HTMLElement).closest(".tab-close")
+                      )
+                        return;
+                      tabDrag.current = {
+                        id,
+                        pointer: event.pointerId,
+                        x: event.clientX,
+                        active: false,
+                        slot: null,
+                      };
+                    }}
+                    onPointerMove={(event) => {
+                      const drag = tabDrag.current;
+                      if (!drag || drag.pointer !== event.pointerId) return;
+                      if (!drag.active) {
+                        if (Math.abs(event.clientX - drag.x) < 6) return;
+                        drag.active = true;
+                        if (event.isTrusted)
+                          event.currentTarget.setPointerCapture(
+                            event.pointerId,
+                          );
+                      }
+                      event.preventDefault();
+                      drag.slot = tabSlotAt(event.clientX);
+                      if (drag.slot !== null)
+                        setTabDrop({ id: drag.id, slot: drag.slot });
+                    }}
+                    onPointerUp={(event) => finishTabDrag(event)}
+                    onPointerCancel={(event) => finishTabDrag(event, true)}
+                    onLostPointerCapture={(event) => finishTabDrag(event, true)}
                     onAuxClick={(event) => {
                       if (event.button !== 1) return;
                       event.preventDefault();
-                      void close(id);
+                      requestClose(id);
                     }}
                   >
-                    <button onClick={() => select(id)}>
+                    <button
+                      title={`${p.name}. Drag to reorder.`}
+                      onClick={() => {
+                        if (!suppressTabClick.current) select(id);
+                      }}
+                    >
                       <SessionIcon icon={p.icon} size={13} />
                       {p.name}
                     </button>
@@ -1716,7 +2009,7 @@ function App() {
                       className="tab-close"
                       title={`Close ${p.name}`}
                       aria-label={`Close ${p.name}`}
-                      onClick={() => void close(id)}
+                      onClick={() => requestClose(id)}
                     >
                       <X size={12} />
                     </button>
@@ -1745,6 +2038,15 @@ function App() {
                 }}
               >
                 <Folder />
+              </button>
+              <button
+                className="icon"
+                title="Saved workspaces"
+                aria-label="Saved workspaces"
+                aria-haspopup="dialog"
+                onClick={() => setWorkspacesOpen(true)}
+              >
+                <Layers size={15} />
               </button>
               <details className="view-menu">
                 <summary title="Workspace layout">
@@ -1799,9 +2101,21 @@ function App() {
             </button>
           </div>
         </div>
-        <div
-          className={`workspace layout-${layout}`}
-          data-panes={panes.join(",")}
+        <SplitWorkspace
+          panes={panes}
+          splits={workspaceLayout.splits}
+          layout={layout}
+          onError={error}
+          onMove={(source, destination) => {
+            const id = panes[source];
+            if (id == null) return;
+            setPanes((current) =>
+              current[source] === id
+                ? swapPane(current, destination, id)
+                : current,
+            );
+            focusDesktop(destination);
+          }}
         >
           {open.map((id) => {
             const p = prefs.profiles.find((p) => p.id === id);
@@ -1812,6 +2126,7 @@ function App() {
             const currentProtocol = l?.protocol ?? p.protocol;
             return (
               <section
+                data-pane-index={visible ? index : undefined}
                 data-profile-id={id}
                 data-profile-protocol={p.protocol}
                 data-live-protocol={l?.protocol}
@@ -1821,15 +2136,29 @@ function App() {
                 style={{
                   display: visible ? "flex" : "none",
                   gridColumn: layout === 1 ? 1 : (index % 2) + 1,
-                  gridRow: layout === 4 ? Math.floor(index / 2) + 1 : 1,
+                  gridRow: 1,
                 }}
               >
                 <div className="pane-bar">
                   <button
                     className="pane-title"
-                    onClick={() => focus(index)}
-                    title={connectionState(l)}
+                    aria-description={
+                      layout > 1 ? "Drag to move or swap panes" : undefined
+                    }
+                    onClick={() =>
+                      currentProtocol === "Rdp"
+                        ? focusDesktop(index)
+                        : focus(index)
+                    }
+                    title={
+                      layout > 1
+                        ? `${connectionState(l)} · Drag to move or swap panes`
+                        : connectionState(l)
+                    }
                   >
+                    {layout > 1 && (
+                      <GripVertical size={13} aria-hidden="true" />
+                    )}
                     <span
                       className={`dot ${l?.meta?.connected ? "connected" : ""}`}
                     />
@@ -1870,7 +2199,12 @@ function App() {
                       <ArrowLeftRight size={14} />
                     </button>
                   )}
-                  <span className="endpoint">
+                  <span
+                    className="endpoint"
+                    title={
+                      layout > 1 ? "Drag to move or swap panes" : undefined
+                    }
+                  >
                     {l?.meta?.endpoint ??
                       `${p.username ? `${p.username}@` : ""}${p.host}`}
                   </span>
@@ -1936,17 +2270,38 @@ function App() {
                   )}
                   {currentProtocol === "Rdp" && (
                     <button
+                      className="icon"
+                      aria-label="Full screen"
+                      title="Full screen · Move to the top edge to restore · Ctrl+Alt+End for Windows security"
+                      disabled={!l?.meta?.connected || l.meta.finished}
+                      onClick={() => {
+                        if (!l) return;
+                        focusDesktop(index);
+                        void invoke("rdp_session", {
+                          id: l.id,
+                          action: "full_screen",
+                          bounds: null,
+                          scale: Math.round(window.devicePixelRatio * 100),
+                        }).catch(error);
+                      }}
+                    >
+                      <Maximize size={14} />
+                    </button>
+                  )}
+                  {currentProtocol === "Rdp" && (
+                    <button
                       className={`icon ${rdpTools.includes(id) ? "active" : ""}`}
                       aria-label="Remote tools"
                       title="Remote tools (files, PowerShell, restart over OpenSSH)"
                       aria-pressed={rdpTools.includes(id)}
-                      onClick={() =>
+                      onClick={() => {
+                        if (rdpTools.includes(id)) focusDesktop(index);
                         setRdpTools((t) =>
                           t.includes(id)
                             ? t.filter((v) => v !== id)
                             : [...t, id],
-                        )
-                      }
+                        );
+                      }}
                     >
                       <PanelRight size={14} />
                     </button>
@@ -2037,7 +2392,7 @@ function App() {
                         focusRequest={focusRequest}
                         onMeta={onMeta}
                         onError={error}
-                        onFocus={() => focus(index)}
+                        onFocus={() => focusDesktop(index)}
                       />
                     ) : (
                       <div className="rdp-surface">Not connected</div>
@@ -2087,6 +2442,7 @@ function App() {
                         onClose={() => {
                           stopTools(id);
                           setRdpTools((t) => t.filter((v) => v !== id));
+                          focusDesktop(index);
                         }}
                         files={
                           toolsLive(id) && (
@@ -2135,6 +2491,7 @@ function App() {
                               steadyCursor={prefs.steady_cursor}
                               theme={theme.terminal}
                               highlighting={view.highlighting}
+                              behavior={behaviorOf(prefs)}
                               onMeta={onMeta}
                               onLogging={onLogging}
                               onError={error}
@@ -2205,6 +2562,7 @@ function App() {
                         steadyCursor={prefs.steady_cursor}
                         theme={withTextColor(theme.terminal, p.font_color)}
                         highlighting={view.highlighting}
+                        behavior={behaviorOf(prefs)}
                         onMeta={onMeta}
                         onLogging={onLogging}
                         onError={error}
@@ -2282,6 +2640,7 @@ function App() {
                     steadyCursor={prefs.steady_cursor}
                     theme={withTextColor(theme.terminal, p.font_color)}
                     highlighting={view.highlighting}
+                    behavior={behaviorOf(prefs)}
                     onMeta={onMeta}
                     onLogging={onLogging}
                     onError={error}
@@ -2362,10 +2721,11 @@ function App() {
             p === null ? (
               <section
                 key={`empty-${index}`}
+                data-pane-index={index}
                 className={`pane ${focused === index ? "focused" : ""}`}
                 style={{
                   gridColumn: layout === 1 ? 1 : (index % 2) + 1,
-                  gridRow: layout === 4 ? Math.floor(index / 2) + 1 : 1,
+                  gridRow: 1,
                 }}
                 onMouseDown={() => focus(index)}
               >
@@ -2440,7 +2800,7 @@ function App() {
               </section>
             ) : null,
           )}
-        </div>
+        </SplitWorkspace>
       </main>
       {notice && (
         <div
@@ -2625,47 +2985,39 @@ function App() {
           />
         )}
       {draft && (
-        <Modal
-          title={draft.id ? "Edit session" : "New session"}
-          className="settings-dialog session-editor"
+        <ProfileEditor
+          value={draft}
+          onChange={setDraft}
           onClose={() => setDraft(null)}
+          preferences={view}
+          theme={theme}
+          onIconBusy={setProfileIconBusy}
+          groups={groupNames(prefs.profiles)}
+          profiles={prefs.profiles}
         >
-          <ProfileEditor
-            value={draft}
-            onChange={setDraft}
-            statisticsEnabled={prefs.statistics.enabled}
-            globalFontSize={prefs.font_size}
-            globalFontFamily={view.font_family}
-            globalTextColor={theme.terminal.foreground ?? "#cdd6f4"}
-            onIconBusy={setProfileIconBusy}
-            groups={groupNames(prefs.profiles)}
-            profiles={prefs.profiles}
-          />
-          <div className="dialog-actions">
-            <button
-              className="primary"
-              disabled={
-                (!canSave && !fixture) ||
-                profileIconBusy ||
-                !validMac(draft.mac_address ?? "") ||
-                (draft.font_size !== null &&
-                  (!Number.isFinite(draft.font_size) ||
-                    draft.font_size < 8 ||
-                    draft.font_size > 32)) ||
-                !draft.name.trim() ||
-                (!draft.host.trim() && draft.protocol !== "Local") ||
-                brokenGateways(draft, prefs.profiles).length > 0 ||
-                (draft.gateways ?? []).some(
-                  (g) => g.kind === "Manual" && !g.host.trim(),
-                )
-              }
-              onClick={() => void save()}
-            >
-              Save session
-            </button>
-            <button onClick={() => setDraft(null)}>Cancel</button>
-          </div>
-        </Modal>
+          <button onClick={() => setDraft(null)}>Cancel</button>
+          <button
+            className="primary"
+            disabled={
+              (!canSave && !fixture) ||
+              profileIconBusy ||
+              !validMac(draft.mac_address ?? "") ||
+              (draft.font_size !== null &&
+                (!Number.isFinite(draft.font_size) ||
+                  draft.font_size < 8 ||
+                  draft.font_size > 32)) ||
+              !draft.name.trim() ||
+              (!draft.host.trim() && draft.protocol !== "Local") ||
+              brokenGateways(draft, prefs.profiles).length > 0 ||
+              (draft.gateways ?? []).some(
+                (g) => g.kind === "Manual" && !g.host.trim(),
+              )
+            }
+            onClick={() => void save()}
+          >
+            Save session
+          </button>
+        </ProfileEditor>
       )}
       {dispatchOpen && (
         <Broadcast
@@ -2674,9 +3026,34 @@ function App() {
           onClose={() => setDispatchOpen(false)}
         />
       )}
+      {workspacesOpen && (
+        <Workspaces
+          profiles={prefs.profiles}
+          capture={() => ({
+            open: openRef.current,
+            ...layoutRef.current,
+            splits: workspaceLayout.splits,
+            sidebarOpen: workspaceLayout.sidebarOpen,
+            sidebarWidth: workspaceLayout.sidebarWidth,
+          })}
+          onRestore={restoreWorkspace}
+          onShortcut={(workspace) =>
+            invoke<void>("workspace_shortcut", {
+              id: workspace.id,
+              name: workspace.name,
+            })
+          }
+          onClose={() => setWorkspacesOpen(false)}
+        />
+      )}
       {update && (
         <UpdateNotice
           status={update}
+          queued={queued}
+          setQueued={(v) =>
+            setPendingUpdate(v ? { ...update, showCurrent: false } : null)
+          }
+          canQuit={open.length === 0}
           onClose={() => setUpdate(null)}
           onNever={() => {
             setUpdate(null);
@@ -2688,6 +3065,8 @@ function App() {
       )}
       {settings && (
         <Appearance
+          onUpdate={setUpdate}
+          pendingUpdate={pendingUpdate}
           preferences={prefs}
           canSave={canSave || fixture}
           onPreview={setAppearance}
@@ -2745,6 +3124,27 @@ function App() {
           </div>
         </Modal>
       )}
+      {closeAsk !== null && (
+        <Modal title="Close active session" onClose={() => setCloseAsk(null)}>
+          <p>
+            {prefs.profiles.find((p) => p.id === closeAsk)?.name ?? "This tab"}{" "}
+            is still connected. Closing the tab ends the connection.
+          </p>
+          <div className="dialog-actions">
+            <button
+              className="danger"
+              onClick={() => {
+                const id = closeAsk;
+                setCloseAsk(null);
+                void close(id);
+              }}
+            >
+              Close tab
+            </button>
+            <button onClick={() => setCloseAsk(null)}>Cancel</button>
+          </div>
+        </Modal>
+      )}
       {paste && (
         <Modal title="Confirm terminal paste" onClose={() => setPaste(null)}>
           <p>
@@ -2782,24 +3182,38 @@ function App() {
 function ProfileEditor({
   value: p,
   onChange: set,
-  statisticsEnabled,
-  globalFontSize,
-  globalFontFamily,
-  globalTextColor,
+  preferences,
+  theme,
+  children,
+  onClose,
   onIconBusy,
   groups,
   profiles,
 }: {
   groups: string[];
   profiles: Profile[];
-  globalFontSize: number;
-  globalFontFamily: string;
-  globalTextColor: string;
-  statisticsEnabled: boolean;
+  preferences: Preferences;
+  theme: Theme;
+  children: ReactNode;
+  onClose: () => void;
   value: Profile;
   onChange: (p: Profile) => void;
   onIconBusy: (busy: boolean) => void;
 }) {
+  const title = p.id ? "Edit session" : "New session";
+  const savedRdp =
+    p.protocol === "Rdp" &&
+    profiles.some(
+      (saved) =>
+        saved.id === p.id &&
+        saved.protocol === "Rdp" &&
+        saved.host === p.host &&
+        saved.port === p.port,
+    );
+  const globalFontSize = preferences.font_size;
+  const globalFontFamily = preferences.font_family;
+  const globalTextColor = theme.terminal.foreground ?? "#cdd6f4";
+  const statisticsEnabled = preferences.statistics.enabled;
   const [tab, setTab] = useState("connection");
   const [customFont, setCustomFont] = useState(
     !!p.font_family && !terminalFontChoices.includes(p.font_family),
@@ -2841,14 +3255,17 @@ function ProfileEditor({
   const ssh = (patch: Partial<Profile["ssh"]>) =>
     change({ ssh: { ...p.ssh, ...patch } });
   return (
-    <>
-      <SettingsTabs
-        prefix="session"
-        label="Session settings sections"
-        tabs={tabs}
-        labels={{ gateway: "Gateways", x11: "X11" }}
-        value={tab}
-        onChange={setTab}
+    <Modal
+      title={title}
+      heading={sectionTitle(tab)}
+      className="settings-dialog preferences session-editor"
+      onClose={onClose}
+    >
+      <SettingsSidebar
+        key={p.protocol}
+        session={{ title, tabs }}
+        tab={tab}
+        onSelect={setTab}
       />
       <div className="settings-panels">
         <div
@@ -2857,6 +3274,25 @@ function ProfileEditor({
           aria-labelledby="session-tab-connection"
           hidden={tab !== "connection"}
         >
+          <IconPicker
+            value={p.icon}
+            onChange={(icon) => change({ icon })}
+            onBusy={onIconBusy}
+          >
+            <div>
+              <strong>{p.name.trim() || "Untitled session"}</strong>
+              <span>
+                {sessionDetail(p) ||
+                  (p.protocol === "Serial"
+                    ? "Choose a COM device"
+                    : "Enter a host or IP address")}
+                {p.host && gateway && " · " + p.port}
+              </span>
+            </div>
+            <span className="session-protocol">
+              {protocolLabel(p.protocol)}
+            </span>
+          </IconPicker>
           <fieldset className="settings-card">
             <legend>Session</legend>
             <label>
@@ -2880,15 +3316,10 @@ function ProfileEditor({
                 placeholder="Optional, for example Office"
               />
             </label>
-            <IconPicker
-              value={p.icon}
-              onChange={(icon) => change({ icon })}
-              onBusy={onIconBusy}
-            />
             {p.protocol !== "Local" && p.protocol !== "Serial" && (
               <>
                 <label>
-                  MAC address
+                  Wake-on-LAN MAC address (optional)
                   <input
                     aria-label="MAC address for Wake-on-LAN"
                     value={p.mac_address ?? ""}
@@ -2909,7 +3340,6 @@ function ProfileEditor({
                     }
                   />
                 </label>
-                <p>Optional. Used to wake this computer with Wake-on-LAN.</p>
                 {!validMac(p.mac_address ?? "") && (
                   <p role="alert">
                     Enter a valid MAC address, for example 02:11:22:33:44:55.
@@ -2927,7 +3357,7 @@ function ProfileEditor({
                   : "Server"}
             </legend>
             <div className="form-row">
-              <label>
+              <label className="protocol-field">
                 Protocol
                 <select
                   value={p.protocol}
@@ -3099,8 +3529,7 @@ function ProfileEditor({
                 {p.ssh.auth === "WindowsAgent" ? (
                   <>
                     <label>
-                      Identity fingerprint{" "}
-                      <span className="optional">optional</span>
+                      Identity fingerprint (optional)
                       <input
                         value={p.ssh.identity_fingerprint}
                         onChange={(e) =>
@@ -3308,7 +3737,7 @@ function ProfileEditor({
             <VncSettings profile={p} onChange={change} />
           )}
           {p.protocol === "Rdp" && (
-            <fieldset className="session-statistics-settings settings-card wide">
+            <fieldset className="session-statistics-settings settings-card wide remote-desktop">
               <legend>Remote desktop</legend>
               <label className="check-label">
                 <input
@@ -3360,14 +3789,15 @@ function ProfileEditor({
                     }
                   >
                     <option value="Remote">
-                      On the remote computer while it has focus
+                      Remote computer while focused
                     </option>
                     <option value="Local">On this computer</option>
                   </select>
                 </label>
               </div>
               <RdpCertificate
-                profileId={p.id}
+                key={savedRdp ? p.id : 0}
+                profileId={savedRdp ? p.id : 0}
                 viaGateway={!!p.gateways?.length}
               />
             </fieldset>
@@ -3464,6 +3894,19 @@ function ProfileEditor({
           aria-labelledby="session-tab-terminal"
           hidden={tab !== "terminal"}
         >
+          {tab === "terminal" && (
+            <TerminalPreview
+              label={theme.label}
+              theme={{
+                ...theme.terminal,
+                foreground: p.font_color ?? globalTextColor,
+              }}
+              fontFamily={p.font_family || globalFontFamily}
+              fontSize={p.font_size ?? globalFontSize}
+              cursorStyle={preferences.cursor_style ?? "Block"}
+              blink={!preferences.steady_cursor}
+            />
+          )}
           <fieldset className="settings-card">
             <legend>Font</legend>
             <label>
@@ -3604,10 +4047,13 @@ function ProfileEditor({
           )}
         </div>
       </div>
-      {p.protocol === "Telnet" && (
-        <p className="warning">TELNET transmits data without encryption.</p>
-      )}
-    </>
+      <div className="dialog-actions">
+        {p.protocol === "Telnet" && (
+          <p className="warning">TELNET transmits data without encryption.</p>
+        )}
+        {children}
+      </div>
+    </Modal>
   );
 }
 // Terminal pop-out windows render only their terminal.

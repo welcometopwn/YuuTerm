@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { Monitor } from "lucide-react";
 import type { Live, Meta } from "./types";
 import { statusParts } from "./status-text";
+import { RdpFocus } from "./rdp-focus";
+import { rdpBounds } from "./rdp-bounds";
 
 function RdpStatus({ text }: { text: string }) {
   const { lead, reasons, advice, code } = statusParts(text);
@@ -23,12 +25,19 @@ function RdpStatus({ text }: { text: string }) {
 
 interface Status {
   id: number;
+  revision: number;
   connected: boolean;
   finished: boolean;
   status: string;
   endpoint: string;
   visible: boolean;
+  focus_result?: boolean;
 }
+const localInput = (target: EventTarget | null): target is Element =>
+  target instanceof Element &&
+  !!target.closest(
+    'input, textarea, select, [contenteditable="true"], .rdp-tools, .terminal-host, .vnc-surface',
+  );
 // WebView overlays that the native child window would otherwise cover. Modal
 // dialogs always hide it; menus only when they actually overlap the pane.
 const covered = (pane: DOMRect) => {
@@ -75,6 +84,7 @@ export function RdpPane({
   const box = useRef<HTMLDivElement>(null);
   const liveId = live.id;
   const shown = useRef("");
+  const placement = useRef(0);
   const started = useRef(false);
   const finished = useRef(false);
   const [still, setStill] = useState<string | null>(null);
@@ -96,8 +106,22 @@ export function RdpPane({
       bounds: bounds ?? null,
       scale: Math.round(window.devicePixelRatio * 100),
     });
-  const report = (s: Status | null) => {
-    if (!s) return;
+  // The parent keys this component by native session ID, including reconnects.
+  const [focus] = useState(
+    () =>
+      new RdpFocus(
+        () =>
+          !!box.current &&
+          visibleRef.current &&
+          !finished.current &&
+          !document.hidden &&
+          !covered(box.current.getBoundingClientRect()) &&
+          !document.querySelector(".context-menu, .view-menu[open]") &&
+          !localInput(document.activeElement),
+        async () => (await call("focus"))?.focus_result,
+      ),
+  );
+  const publish = (s: Status) => {
     finished.current = s.finished;
     connected.current = s.connected;
     meta.current(live.id, {
@@ -112,22 +136,27 @@ export function RdpPane({
       files: null,
     });
   };
+  const report = (s: Status | null) => {
+    if (!s || s.id !== liveId || !box.current || finished.current) return;
+    if (focus.status(s.revision, s.connected && !s.finished, s.visible))
+      publish(s);
+  };
   const sync = useRef<() => void>(() => {});
   sync.current = () => {
     const el = box.current;
     if (!el) return;
     const r = el.getBoundingClientRect(),
       scale = window.devicePixelRatio;
-    const bounds = [r.x, r.y, r.width, r.height].map((v) =>
-      Math.round(v * scale),
-    );
+    const bounds = rdpBounds(r, scale);
     const live = visibleRef.current && !finished.current;
     const overlay = live && covered(r);
     const show = live && !overlay && bounds[2] >= 64 && bounds[3] >= 64;
     const key = show ? bounds.join(",") : "hidden";
     if (key === shown.current) return;
     shown.current = key;
+    const revision = ++placement.current;
     if (!show) {
+      focus.hide();
       if (!overlay || !connected.current) {
         showStill(null);
         void call("hide").catch(onError);
@@ -135,39 +164,62 @@ export function RdpPane({
       }
       // Freeze: paint the still first, then hide the native window under it.
       void invoke<ArrayBuffer>("rdp_snapshot", { id: liveId })
-        .then(
-          (jpeg) =>
-            new Promise<void>((resolve) => {
-              showStill(
-                URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" })),
-              );
-              requestAnimationFrame(() =>
-                requestAnimationFrame(() => resolve()),
-              );
-            }),
-        )
+        .then((jpeg) => {
+          if (placement.current !== revision) return;
+          return new Promise<void>((resolve) => {
+            showStill(
+              URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" })),
+            );
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          });
+        })
         .catch(() => {})
         .finally(() => {
-          if (shown.current === "hidden") void call("hide").catch(onError);
+          if (placement.current === revision) void call("hide").catch(onError);
         });
       return;
     }
     void call("place", bounds)
       .then(async (s) => {
+        if (placement.current !== revision || !s) return;
         report(s);
         showStill(null);
+        focus.placementComplete();
         if (!started.current) {
           started.current = true;
-          report(await call("connect"));
+          try {
+            report(await call("connect"));
+            if (finished.current) sync.current();
+          } catch (e) {
+            // A rejected gateway prompt can end the attempt before the
+            // control starts. No native disconnect event will follow.
+            if (!box.current || finished.current) return;
+            focus.cancel();
+            publish({
+              ...s,
+              connected: false,
+              finished: true,
+              status: "Connection failed",
+            });
+            sync.current();
+            onError(e);
+          }
         }
       })
       .catch((e) => {
+        if (placement.current !== revision) return;
         shown.current = "";
         onError(e);
       });
   };
   useEffect(() => {
     const update = () => sync.current();
+    const localFocus = (event: Event) => {
+      if (localInput(event.target) && !event.target.closest("dialog[open]"))
+        focus.cancel();
+    };
+    document.addEventListener("pointerdown", localFocus, true);
+    document.addEventListener("focusin", localFocus, true);
     const resize = new ResizeObserver(update);
     if (box.current) resize.observe(box.current);
     const overlays = new MutationObserver(update);
@@ -175,11 +227,11 @@ export function RdpPane({
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["open", "class", "style"],
+      attributeFilter: ["open", "class", "style", "data-pane-index"],
     });
     window.addEventListener("resize", update);
     const poll = window.setInterval(() => {
-      if (!started.current) return;
+      if (!started.current || finished.current) return;
       void call("status")
         .then((s) => {
           const wasFinished = finished.current;
@@ -190,6 +242,10 @@ export function RdpPane({
     }, 700);
     update();
     return () => {
+      placement.current++;
+      focus.cancel();
+      document.removeEventListener("pointerdown", localFocus, true);
+      document.removeEventListener("focusin", localFocus, true);
       showStill(null);
       resize.disconnect();
       overlays.disconnect();
@@ -199,8 +255,7 @@ export function RdpPane({
   }, [live.id]);
   useEffect(() => sync.current(), [visible]);
   useEffect(() => {
-    if (active && visible && started.current && !finished.current)
-      void call("focus").catch(() => {});
+    focus.select(active && visible);
   }, [active, visible, focusRequest]);
   return (
     <div

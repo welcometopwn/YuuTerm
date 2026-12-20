@@ -8,15 +8,60 @@ import {
 } from "./file-columns.ts";
 
 export const layoutStorageKey = "yuuterm.workspace-layout.v1";
+export type SplitRatios = {
+  two: number;
+  four: number;
+  left: number;
+  right: number;
+};
+export type SplitAxis = "x" | "y";
+export const SPLIT_KEYS = ["two", "four", "left", "right"] as const;
+export const SPLIT_MIN_FRACTION = 0.1;
+export const SPLIT_MAX_FRACTION = 0.9;
+export const SPLIT_MIN_COLUMN_WIDTH = 240;
+export const SPLIT_MIN_ROW_HEIGHT = 120;
+export function defaultSplitRatios(): SplitRatios {
+  return { two: 0.5, four: 0.5, left: 0.5, right: 0.5 };
+}
+export function normalizeSplitRatios(value: unknown): SplitRatios {
+  const splits = defaultSplitRatios(),
+    raw = record(value);
+  for (const key of SPLIT_KEYS) {
+    const ratio = raw[key];
+    if (typeof ratio === "number" && Number.isFinite(ratio))
+      splits[key] = Math.max(
+        SPLIT_MIN_FRACTION,
+        Math.min(SPLIT_MAX_FRACTION, ratio),
+      );
+  }
+  return splits;
+}
+export function splitBounds(size: number, axis: SplitAxis): [number, number] {
+  if (!Number.isFinite(size) || size <= 0) return [0.5, 0.5];
+  const minimum =
+    (axis === "x" ? SPLIT_MIN_COLUMN_WIDTH : SPLIT_MIN_ROW_HEIGHT) / size;
+  const low = Math.max(SPLIT_MIN_FRACTION, minimum);
+  if (low >= 0.5) return [0.5, 0.5];
+  return [low, 1 - low];
+}
+export function clampSplit(
+  value: number,
+  size: number,
+  axis: SplitAxis,
+): number {
+  const [low, high] = splitBounds(size, axis);
+  if (!Number.isFinite(value)) return Math.max(low, Math.min(high, 0.5));
+  return Math.max(low, Math.min(high, value));
+}
 export interface WorkspaceLayout {
   version: 1;
   sidebarWidth: number;
   sidebarOpen: boolean;
-  /** Width of the RDP/SSH remote-tools side panel. */
   toolsWidth: number;
   columns: FileColumn[];
   widths: ColumnWidths;
   sort: FileSort;
+  splits: SplitRatios;
 }
 export function defaultWorkspaceLayout(): WorkspaceLayout {
   return {
@@ -27,6 +72,7 @@ export function defaultWorkspaceLayout(): WorkspaceLayout {
     columns: fileColumns.map((column) => column.key),
     widths: { ...defaultColumnWidths },
     sort: { column: "name", direction: "asc" },
+    splits: defaultSplitRatios(),
   };
 }
 function record(value: unknown): Record<string, unknown> {
@@ -66,6 +112,7 @@ export function normalizeWorkspaceLayout(value: unknown): WorkspaceLayout {
     (sort.direction === "asc" || sort.direction === "desc")
   )
     defaults.sort = { column: sort.column, direction: sort.direction };
+  defaults.splits = normalizeSplitRatios(raw.splits);
   return defaults;
 }
 export const TOOLS_MIN_WIDTH = 240;

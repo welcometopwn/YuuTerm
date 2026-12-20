@@ -101,6 +101,8 @@ pub struct Snapshot {
     pub path: String,
     pub files: Arc<Vec<FileEntry>>,
     pub files_status: String,
+    pub sftp_waiting: bool,
+    pub connection_lost: bool,
 }
 
 #[derive(Debug)]
@@ -197,10 +199,26 @@ impl Drop for LiveSession {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SshOptions {
+    pub keepalive_secs: u16,
+    pub sftp_on_demand: bool,
+}
+
+impl Default for SshOptions {
+    fn default() -> Self {
+        Self {
+            keepalive_secs: 30,
+            sftp_on_demand: false,
+        }
+    }
+}
+
 pub struct Engine {
     runtime: Option<tokio::runtime::Runtime>,
     trust: Arc<Mutex<Result<trust::TrustStore, String>>>,
     next_id: AtomicU64,
+    options: Mutex<SshOptions>,
 }
 
 impl Engine {
@@ -216,7 +234,12 @@ impl Engine {
                 trust::TrustStore::load(trust_path).map_err(|e| e.to_string()),
             )),
             next_id: AtomicU64::new(1),
+            options: Mutex::new(SshOptions::default()),
         })
+    }
+
+    pub fn set_options(&self, options: SshOptions) {
+        *self.options.lock().unwrap_or_else(|e| e.into_inner()) = options;
     }
 
     pub fn connect(&self, profile: Profile, wake: Wake) -> anyhow::Result<LiveSession> {
@@ -414,6 +437,8 @@ impl Engine {
                 &unavailable
             }
             .into(),
+            sftp_waiting: false,
+            connection_lost: false,
         });
         let cancel = CancellationToken::new();
         let (file_tx, file_rx) = mpsc::channel(4);
@@ -438,6 +463,7 @@ impl Engine {
             state: state_tx.clone(),
             reply: trust_reply,
             wake: wake.clone(),
+            options: *self.options.lock().unwrap_or_else(|e| e.into_inner()),
         };
         self.runtime
             .as_ref()
@@ -486,6 +512,8 @@ impl Engine {
                     s.rejected_gateway = gateway.filter(|g| g.password_rejected()).map(|g| g.index);
                     s.password_rejected = s.rejected_gateway.is_some()
                         || error.is_some_and(|e| e.is::<ssh::PasswordRejected>());
+                    s.connection_lost = error.is_some_and(|e| e.is::<ssh::ConnectionLost>());
+                    s.sftp_waiting = false;
                     s.status = match result {
                         Ok(()) => "Disconnected".into(),
                         Err(e) => format!("{e:#}"),
