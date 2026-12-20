@@ -429,9 +429,8 @@ export async function checkDialogLayout(
   );
   await until(
     () =>
-      connection
-        .querySelector(".session-summary")
-        ?.textContent?.includes("dev.example.org") === true,
+      connection.querySelector(".session-summary > div > span")?.textContent ===
+      "dev.example.org · 22",
     "Connection summary follows an unsaved endpoint change",
   );
   input(
