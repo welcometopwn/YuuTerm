@@ -412,7 +412,7 @@ async fn authenticate(
     Ok(())
 }
 
-async fn connect_tcp(host: &str, port: u16) -> Result<tokio::net::TcpStream> {
+pub(super) async fn connect_tcp(host: &str, port: u16) -> Result<tokio::net::TcpStream> {
     let stream = tokio::time::timeout(
         Duration::from_secs(15),
         tokio::net::TcpStream::connect((host, port)),
@@ -428,7 +428,7 @@ async fn connect_tcp(host: &str, port: u16) -> Result<tokio::net::TcpStream> {
 }
 
 pub(crate) async fn run(
-    (profile, password, hops): (Profile, Option<zeroize::Zeroizing<String>>, Vec<crate::Hop>),
+    (profile, password, route): (Profile, Option<zeroize::Zeroizing<String>>, crate::Route),
     handler: Handler,
     mut commands: mpsc::Receiver<Command>,
     state: &watch::Sender<Snapshot>,
@@ -444,7 +444,15 @@ pub(crate) async fn run(
     let mut probe = crate::startup::Probe::new(state);
     let config = config(handler.options);
     let sftp_on_demand = handler.options.sftp_on_demand;
-    let gateways = connect_gateways(hops, &handler, state, &wake).await?;
+    let gateways = connect_gateways(
+        route.hops,
+        profile.proxy.as_ref(),
+        route.proxy_credentials.as_ref(),
+        &handler,
+        state,
+        &wake,
+    )
+    .await?;
     let total = gateways.len();
     let stream = match gateways.last() {
         None => None,
@@ -460,7 +468,13 @@ pub(crate) async fn run(
         None => {
             handshake(
                 &config,
-                connect_tcp(&profile.host, profile.port).await?,
+                crate::proxy::dial(
+                    profile.proxy.as_ref(),
+                    route.proxy_credentials.as_ref(),
+                    &profile.host,
+                    profile.port,
+                )
+                .await?,
                 handler,
             )
             .await?
@@ -470,6 +484,7 @@ pub(crate) async fn run(
             handshake(&config, stream, handler).await?
         }
     };
+    drop(route.proxy_credentials);
     #[cfg(feature = "startup-probe")]
     probe.mark("handshake_ms");
     tokio::time::timeout(
@@ -530,36 +545,44 @@ pub(crate) async fn run(
     }
     tasks.spawn(async move {
         let mut file_rx = file_rx;
-        let first = if sftp_on_demand {
-            match file_rx.recv().await {
-                Some(request) => Some(request),
-                None => return,
+        let mut wait_for_request = sftp_on_demand;
+        loop {
+            let first = if wait_for_request {
+                match file_rx.recv().await {
+                    Some(request) => Some(request),
+                    None => return,
+                }
+            } else {
+                None
+            };
+            let result = async {
+                if first.is_some() {
+                    sftp_state.send_modify(|s| {
+                        s.files_status = "Connecting SFTP…".into();
+                        s.sftp_waiting = false;
+                    });
+                    sftp_wake();
+                }
+                let channel = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    sftp_connection.channel_open_session(),
+                )
+                .await
+                .context("SFTP channel open timed out")??;
+                sftp_loop(channel, first, &mut file_rx, &sftp_state, sftp_wake.clone()).await
             }
-        } else {
-            None
-        };
-        let result = async {
-            if first.is_some() {
-                sftp_state.send_modify(|s| {
-                    s.files_status = "Connecting SFTP…".into();
-                    s.sftp_waiting = false;
-                });
-                sftp_wake();
+            .await;
+            match result {
+                Ok(SftpEnd::Closed) => return,
+                Ok(SftpEnd::Reset) => wait_for_request = true,
+                Err(e) => {
+                    sftp_state.send_modify(|s| {
+                        s.files_status = format!("SFTP unavailable: {e:#} · Listing is stale")
+                    });
+                    sftp_wake();
+                    return;
+                }
             }
-            let channel = tokio::time::timeout(
-                Duration::from_secs(10),
-                sftp_connection.channel_open_session(),
-            )
-            .await
-            .context("SFTP channel open timed out")??;
-            sftp_loop(channel, first, file_rx, &sftp_state, sftp_wake.clone()).await
-        }
-        .await;
-        if let Err(e) = result {
-            sftp_state.send_modify(|s| {
-                s.files_status = format!("SFTP unavailable: {e:#} · Listing is stale")
-            });
-            sftp_wake();
         }
     });
     let mut terminal = Terminal::new();
@@ -849,13 +872,18 @@ async fn request_success(channel: &mut russh::Channel<client::Msg>) -> Result<()
     .context("Server request timed out")?
 }
 
+enum SftpEnd {
+    Closed,
+    Reset,
+}
+
 async fn sftp_loop(
     mut channel: russh::Channel<client::Msg>,
     mut pending: Option<crate::files::Request>,
-    mut requests: mpsc::Receiver<crate::files::Request>,
+    requests: &mut mpsc::Receiver<crate::files::Request>,
     state: &watch::Sender<Snapshot>,
     wake: Wake,
-) -> Result<()> {
+) -> Result<SftpEnd> {
     channel.request_subsystem(true, "sftp").await?;
     request_success(&mut channel)
         .await
@@ -910,7 +938,10 @@ async fn sftp_loop(
             }) => {
                 let quiet = matches!(&action, crate::files::FileAction::Revision { .. });
                 if !quiet {
-                    state.send_modify(|s| s.files_status = "SFTP operation in progress…".into());
+                    state.send_modify(|s| {
+                        s.files_status = "SFTP operation in progress…".into();
+                        s.transfer = None;
+                    });
                     wake();
                 }
                 let changed = action.changes_remote();
@@ -941,9 +972,7 @@ async fn sftp_loop(
                 // A cancellation may leave an outstanding open/write request. Close
                 // this channel instead of reusing potentially unknown handle state.
                 if cancel.is_cancelled() || timed_out {
-                    bail!(
-                        "SFTP operation cancelled/timed out; reconnect to resume file operations"
-                    );
+                    return Ok(SftpEnd::Reset);
                 }
                 if changed && !failed {
                     Some(state.borrow().path.clone())
@@ -957,7 +986,7 @@ async fn sftp_loop(
         let _ = browse_directory(&sftp, &path, &owners, &groups, state, &wake, None).await?;
     }
     let _ = sftp.close_session();
-    Ok(())
+    Ok(SftpEnd::Closed)
 }
 
 async fn browse_directory(
@@ -1097,6 +1126,8 @@ fn config(options: crate::SshOptions) -> Arc<client::Config> {
 
 async fn connect_gateways(
     hops: Vec<crate::Hop>,
+    proxy: Option<&yuuterm_core::Proxy>,
+    credentials: Option<&crate::ProxyCredentials>,
     handler: &Handler,
     state: &watch::Sender<Snapshot>,
     wake: &Wake,
@@ -1130,7 +1161,14 @@ async fn connect_gateways(
                 format!("Gateway {} of {total}", index + 1),
             );
             let mut connection = match tunneled {
-                None => handshake(&config, connect_tcp(&hop.host, hop.port).await?, next).await?,
+                None => {
+                    handshake(
+                        &config,
+                        crate::proxy::dial(proxy, credentials, &hop.host, hop.port).await?,
+                        next,
+                    )
+                    .await?
+                }
                 Some(stream) => handshake(&config, stream, next).await?,
             };
             state.send_modify(|s| s.status = format!("Authenticating at gateway {}…", index + 1));
@@ -1154,21 +1192,27 @@ async fn connect_gateways(
 /// copy buffers are bounded; dropping this future aborts every bridge.
 pub(crate) async fn forward(
     profile: Profile,
-    hops: Vec<crate::Hop>,
+    route: crate::Route,
     handler: Handler,
     listener: tokio::net::TcpListener,
     state: &watch::Sender<Snapshot>,
     wake: Wake,
     mut ready: Option<oneshot::Sender<()>>,
 ) -> Result<()> {
-    let gateways = connect_gateways(hops, &handler, state, &wake).await?;
-    let (last, label) = gateways
-        .last()
-        .context("A forward requires an SSH gateway")?;
+    let gateways = connect_gateways(
+        route.hops,
+        profile.proxy.as_ref(),
+        route.proxy_credentials.as_ref(),
+        &handler,
+        state,
+        &wake,
+    )
+    .await?;
+    let last_gateway = gateways.last();
     if ready.is_none() {
         state.send_modify(|s| {
             s.connected = true;
-            s.status = "SSH gateway ready".into();
+            s.status = "Network route ready".into();
         });
         wake();
     }
@@ -1177,7 +1221,7 @@ pub(crate) async fn forward(
     loop {
         tokio::select! {
             _ = health.tick() => {
-                anyhow::ensure!(!last.is_closed(), "SSH gateway connection closed");
+                anyhow::ensure!(last_gateway.is_none_or(|(last, _)| !last.is_closed()), "SSH gateway connection closed");
             }
             result = bridges.join_next(), if !bridges.is_empty() => {
                 result.context("Gateway bridge disappeared")?.context("Gateway bridge failed")??;
@@ -1186,8 +1230,13 @@ pub(crate) async fn forward(
                 let (mut local, peer) = accepted?;
                 if !peer.ip().is_loopback() || bridges.len() >= 4 { continue; }
                 local.set_nodelay(true)?;
-                let mut remote = tunnel(last, &profile.host, profile.port).await
-                    .map_err(|e| gateway_error(gateways.len()-1, label, e))?;
+                trait RemoteStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
+                impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> RemoteStream for T {}
+                let mut remote: Box<dyn RemoteStream> = match last_gateway {
+                    Some((last, label)) => Box::new(tunnel(last, &profile.host, profile.port).await
+                        .map_err(|e| gateway_error(gateways.len()-1, label, e))?),
+                    None => Box::new(crate::proxy::dial(profile.proxy.as_ref(), route.proxy_credentials.as_ref(), &profile.host, profile.port).await?),
+                };
                 if let Some(ready) = ready.take() { let _ = ready.send(()); }
                 bridges.spawn(async move {
                     // EOF, including an abandoned certificate probe, ends only

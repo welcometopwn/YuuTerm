@@ -248,6 +248,7 @@ mod tests {
             files_status: "Unavailable".into(),
             sftp_waiting: false,
             connection_lost: false,
+            transfer: None,
         })
         .0
     }

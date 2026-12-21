@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { moveTab, tabDropSlot } from "../ui/tab-order.ts";
+import { moveTab, tabDropSlot, pinnedFirst } from "../ui/tab-order.ts";
 
 test("Dropping a tab inserts it at the slot between neighbours", () => {
   const order = [1, 2, 3, 4];
@@ -24,4 +24,15 @@ test("The drop slot counts tab centres left of the pointer", () => {
   assert.equal(tabDropSlot(centers, 10), 0);
   assert.equal(tabDropSlot(centers, 120), 1);
   assert.equal(tabDropSlot(centers, 260), 3);
+});
+
+test("pins keep both groups in order and never open missing sessions", () => {
+  const pins = new Set([4, 2, 9]);
+  const order = [1, 2, 3, 4];
+  assert.deepEqual(pinnedFirst(order, pins), [2, 4, 1, 3]);
+  assert.deepEqual(
+    pinnedFirst(moveTab([2, 4, 1, 3], 3, 0), pins),
+    [2, 4, 3, 1],
+  );
+  assert.deepEqual(order, [1, 2, 3, 4]);
 });

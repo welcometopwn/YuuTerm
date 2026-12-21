@@ -15,6 +15,7 @@ pub struct Draft {
     token: u64,
     profiles: Vec<Profile>,
     passwords: Option<session_backup::Passwords>,
+    settings: Option<Preferences>,
 }
 #[derive(Serialize)]
 pub struct Preview {
@@ -24,6 +25,7 @@ pub struct Preview {
     skipped: Vec<yuuterm_core::mobaxterm::Skipped>,
     duplicates: usize,
     passwords: usize,
+    has_settings: bool,
 }
 fn fixture_file(fixture: bool, importing: bool) -> Result<Option<PathBuf>, String> {
     if cfg!(feature = "capture") && fixture {
@@ -91,26 +93,45 @@ pub async fn profiles_import_preview(
         }
         c.fixture
     };
-    // Invalidate an earlier review even if this picker is cancelled or invalid.
     *lock(&state.pending_import)? = None;
-    let app = window.app_handle().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let path = fixture_file(fixture, true)?.or_else(|| {
-            rfd::FileDialog::new()
-                .set_title("Import sessions")
+    #[cfg(feature = "capture")]
+    if fixture && FIXTURE_BACKUP.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        let _guard = BACKUP
+            .try_lock()
+            .map_err(|_| "Another backup operation is running")?;
+        let prefs = lock(&state.config)?.prefs.clone();
+        let contents = session_backup::preview_fixture(prefs)?;
+        return backup_review(&window, &state, contents);
+    }
+    let path = match fixture_file(fixture, true)? {
+        Some(path) => path,
+        None => {
+            let Some(file) = rfd::AsyncFileDialog::new()
+                .set_parent(&window)
+                .set_title("Import")
                 .add_filter(
-                    "YuuTerm or MobaXterm sessions",
-                    &["json", "mxtsessions", "ini"],
+                    "YuuTerm backup, YuuTerm or MobaXterm sessions",
+                    &["ytbackup", "json", "mxtsessions", "ini"],
                 )
                 .pick_file()
-        });
-        let Some(path) = path else { return Ok(None) };
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .map_err(|_| "Cannot open import file")?
-            .take(transfer::MAX_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "Cannot read import file")?;
+                .await
+            else {
+                return Ok(None);
+            };
+            file.path().to_owned()
+        }
+    };
+    let (backup, bytes) = tauri::async_runtime::spawn_blocking(move || {
+        let file = std::fs::File::open(path).map_err(|_| "Cannot open import file")?;
+        read_import(file)
+    })
+    .await
+    .map_err(|_| "Import worker stopped")??;
+    if backup {
+        return backup_import(&window, &state, bytes).await;
+    }
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
         let imported = transfer::parse_import_with_icons(&bytes, crate::moba_icons::installed())?;
         let profiles = imported.profiles;
         let state = app.state::<Backend>();
@@ -128,6 +149,7 @@ pub async fn profiles_import_preview(
             token,
             profiles,
             passwords: None,
+            settings: None,
         });
         Ok(Some(Preview {
             token,
@@ -136,10 +158,45 @@ pub async fn profiles_import_preview(
             skipped: imported.skipped,
             duplicates,
             passwords: 0,
+            has_settings: false,
         }))
     })
     .await
     .map_err(|_| "Import worker stopped")?
+}
+
+fn read_import(mut reader: impl Read) -> Result<(bool, Vec<u8>), String> {
+    let mut bytes = Vec::new();
+    (&mut reader)
+        .take(8)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read import file")?;
+    let backup = session_backup::has_header(&bytes);
+    let limit = if backup {
+        session_backup::MAX_FILE
+    } else {
+        transfer::MAX_BYTES
+    };
+    reader
+        .take((limit + 1 - bytes.len()) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read import file")?;
+    Ok((backup, bytes))
+}
+
+#[cfg(feature = "capture")]
+static FIXTURE_BACKUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+pub fn capture_backup_import(window: WebviewWindow, state: State<Backend>) -> Result<(), String> {
+    main_only(&window)?;
+    #[cfg(feature = "capture")]
+    if lock(&state.config)?.fixture {
+        FIXTURE_BACKUP.store(true, std::sync::atomic::Ordering::Relaxed);
+        return Ok(());
+    }
+    let _ = state;
+    Err("Unavailable outside fixtures".into())
 }
 
 // Bound native prompts and memory-hard KDF work to one backup at a time.
@@ -219,8 +276,8 @@ pub async fn profiles_backup_export(
         .map_err(|_| "Another backup operation is running")?;
     let prefs = {
         let config = lock(&state.config)?;
-        if config.fixture || !config.prefs.profiles.iter().any(|p| !p.temporary) {
-            return Err("No saved sessions available for backup".into());
+        if config.fixture {
+            return Err("Backup export unavailable in fixtures".into());
         }
         config.prefs.clone()
     };
@@ -246,67 +303,45 @@ pub async fn profiles_backup_export(
     .map_err(|_| "Backup export worker stopped")?
 }
 
-#[tauri::command]
-pub async fn profiles_backup_preview(
-    window: WebviewWindow,
-    state: State<'_, Backend>,
+async fn backup_import(
+    window: &WebviewWindow,
+    state: &Backend,
+    bytes: Vec<u8>,
 ) -> Result<Option<Preview>, String> {
-    main_only(&window)?;
     let _guard = BACKUP
         .try_lock()
         .map_err(|_| "Another backup operation is running")?;
-    *lock(&state.pending_import)? = None;
     {
         let config = lock(&state.config)?;
-        #[cfg(feature = "capture")]
-        if config.fixture {
-            let prefs = config.prefs.clone();
-            drop(config);
-            let (profiles, passwords) = session_backup::preview_fixture(prefs)?;
-            return backup_review(&window, &state, profiles, passwords);
-        }
         if !config.can_save || config.fixture {
             return Err("Backup import requires writable settings".into());
         }
     }
-    let Some(path) = rfd::AsyncFileDialog::new()
-        .set_parent(&window)
-        .set_title("Open encrypted YuuTerm backup")
-        .add_filter("Encrypted YuuTerm backup", &["ytbackup"])
-        .pick_file()
-        .await
-    else {
+    session_backup::check_file(&bytes)?;
+    let Some(secret) = passphrase(window, false).await? else {
         return Ok(None);
     };
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path.path())
-            .map_err(|_| "Cannot open backup")?
-            .take(session_backup::MAX_FILE as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "Cannot read backup")?;
-        session_backup::check_file(&bytes)?;
-        Ok::<_, String>(bytes)
-    })
-    .await
-    .map_err(|_| "Backup read worker stopped")??;
-    let Some(secret) = passphrase(&window, false).await? else {
-        return Ok(None);
-    };
-    let (profiles, passwords) =
+    let contents =
         tauri::async_runtime::spawn_blocking(move || session_backup::open(&bytes, &secret))
             .await
             .map_err(|_| "Backup import worker stopped")??;
-    backup_review(&window, &state, profiles, passwords)
+    backup_review(window, state, contents)
 }
 
 fn backup_review(
     window: &WebviewWindow,
     state: &Backend,
-    profiles: Vec<Profile>,
-    passwords: session_backup::Passwords,
+    contents: session_backup::Contents,
 ) -> Result<Option<Preview>, String> {
-    let preview = {
+    let session_backup::Contents {
+        profiles,
+        passwords,
+        settings,
+    } = contents;
+    let has_settings = settings.is_some();
+    let preview = if profiles.is_empty() {
+        Vec::new()
+    } else {
         let config = lock(&state.config)?;
         let merged = transfer::restore_copies(&config.prefs, &profiles)?;
         merged
@@ -323,6 +358,7 @@ fn backup_review(
         token,
         profiles,
         passwords: Some(passwords),
+        settings,
     });
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn(async move {
@@ -341,6 +377,7 @@ fn backup_review(
         skipped: Vec::new(),
         duplicates: 0,
         passwords: count,
+        has_settings,
     }))
 }
 
@@ -358,10 +395,29 @@ pub fn profiles_import_cancel(
     Ok(())
 }
 
+fn restore_base(
+    current: &Preferences,
+    settings: Option<&Preferences>,
+    replace: bool,
+    empty: bool,
+) -> Result<Preferences, String> {
+    if !replace {
+        if empty {
+            return Err("Select settings to restore this backup".into());
+        }
+        return Ok(current.clone());
+    }
+    let mut base = settings.ok_or("This backup has no settings")?.clone();
+    base.profiles = current.profiles.clone();
+    base.validate()?;
+    Ok(base)
+}
+
 #[tauri::command]
 pub async fn profiles_import_apply(
     window: WebviewWindow,
     token: u64,
+    restore_settings: Option<bool>,
 ) -> Result<Preferences, String> {
     main_only(&window)?;
     let app = window.app_handle().clone();
@@ -381,7 +437,13 @@ pub async fn profiles_import_apply(
             if c.fixture {
                 return Err("Credential migration unavailable in fixtures".into());
             }
-            session_backup::restore(&c.prefs, &draft.profiles, passwords)?
+            let base = restore_base(
+                &c.prefs,
+                draft.settings.as_ref(),
+                restore_settings.unwrap_or(false),
+                draft.profiles.is_empty(),
+            )?;
+            session_backup::restore(&base, &draft.profiles, passwords)?
         } else {
             let candidate = transfer::merge(&c.prefs, &draft.profiles)?;
             if !capture_only {
@@ -400,6 +462,38 @@ pub async fn profiles_import_apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn import_uses_the_versioned_header_and_the_matching_read_limit() {
+        let ini = b"YUUTERM_OPTION=1\n[Bookmarks]\n";
+        assert_eq!(super::read_import(&ini[..]).unwrap(), (false, ini.to_vec()));
+        for version in [1, 2] {
+            let mut input = b"YUUTERM".to_vec();
+            input.push(version);
+            assert!(super::read_import(&input[..]).unwrap().0);
+        }
+        let (_, data) = super::read_import(std::io::repeat(b'x')).unwrap();
+        assert_eq!(data.len(), yuuterm_core::session_transfer::MAX_BYTES + 1);
+    }
+
+    #[test]
+    fn replace_preferences_requires_consent_and_preserves_local_profiles() {
+        let mut local = Preferences::fresh();
+        local.profiles.push(Profile {
+            id: 1,
+            name: "Test".into(),
+            host: "local.test".into(),
+            ..Default::default()
+        });
+        let mut incoming = Preferences::fresh();
+        incoming.font_size = 22.;
+        let keep = restore_base(&local, Some(&incoming), false, false).unwrap();
+        assert_eq!(keep.font_size, local.font_size);
+        let replace = restore_base(&local, Some(&incoming), true, true).unwrap();
+        assert_eq!(replace.font_size, 22.);
+        assert_eq!(replace.profiles[0].name, "Test");
+        assert!(restore_base(&local, None, true, false).is_err());
+        assert!(restore_base(&local, Some(&incoming), false, true).is_err());
+    }
     #[test]
     fn backup_passphrase_requires_explicit_confirmation_and_allows_cancellation() {
         let prompt = |creating, responses: &[&str]| {

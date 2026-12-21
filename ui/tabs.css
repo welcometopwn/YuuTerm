@@ -1,0 +1,92 @@
+.tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.tab {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  border-right: 1px solid var(--line);
+  border-top: 2px solid var(--tab-color, transparent);
+  background: color-mix(in srgb, var(--tab-color, transparent) 9%, transparent);
+  max-width: 240px;
+}
+.tab.active {
+  background: color-mix(
+    in srgb,
+    var(--tab-color, transparent) 17%,
+    var(--surface)
+  );
+  border-top-color: var(--tab-color, var(--accent));
+}
+.tab[data-attention] {
+  position: relative;
+  --attention: var(--accent);
+}
+.tab[data-attention="input"] {
+  --attention: #f1da83;
+}
+.tab-attention::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  animation: tab-attention 0.9s ease-in-out 4;
+}
+.tab[data-attention="input"] .tab-attention::after {
+  animation-iteration-count: infinite;
+}
+.tab-attention {
+  display: inline-block;
+  vertical-align: middle;
+  width: 7px;
+  height: 7px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--attention);
+}
+@keyframes tab-attention {
+  50% {
+    background: color-mix(in srgb, var(--attention) 28%, transparent);
+    border-top-color: var(--attention);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tabs:not([data-flash="Always"]) .tab-attention::after {
+    animation: none;
+  }
+}
+.tabs[data-flash="Never"] .tab-attention::after {
+  animation: none;
+}
+.tab[data-pinned] > button svg:first-child {
+  color: var(--tab-color, var(--accent));
+}
+.tab > button {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font-size: 12px;
+  padding: 0 10px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.tab > button:hover {
+  background: #ffffff08;
+}
+.tab .tab-close {
+  flex: none;
+  padding: 0 7px;
+}
+.tab.dragging {
+  opacity: 0.6;
+}
+.tab.drop-before {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.tab.drop-after {
+  box-shadow: inset -2px 0 0 var(--accent);
+}

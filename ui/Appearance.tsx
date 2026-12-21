@@ -93,10 +93,16 @@ export function Appearance({
   if (
     !Number.isInteger(draft.scrollback_lines) ||
     draft.scrollback_lines < 0 ||
-    draft.scrollback_lines > 10000
+    draft.scrollback_lines > 100000
   )
-    issues.push("Terminal history must be 0–10,000 lines.");
+    issues.push("Terminal history must be 0–100,000 lines.");
   const behavior = behaviorOf(draft);
+  if (
+    !Number.isInteger(behavior.command_notice_secs) ||
+    behavior.command_notice_secs < 0 ||
+    behavior.command_notice_secs > 3600
+  )
+    issues.push("Command notification delay must be 0–3600 seconds.");
   const setBehavior = (patch: Partial<Behavior>) =>
     setDraft((p) => ({ ...p, behavior: { ...behaviorOf(p), ...patch } }));
   if (
@@ -279,14 +285,17 @@ export function Appearance({
               data-setting="Scrollback lines"
               data-keywords="terminal history"
             >
-              <span title="Set to 0 to keep only the visible screen.">
+              <span title="0–100,000 lines per terminal. Larger histories use more memory.">
                 Scrollback lines
+                <small>
+                  Up to 100,000 per terminal. Higher limits use more memory.
+                </small>
               </span>
               <input
                 aria-label="Terminal history lines"
                 type="number"
                 min={0}
-                max={10000}
+                max={100000}
                 step={100}
                 value={draft.scrollback_lines}
                 onChange={(e) =>
@@ -371,7 +380,7 @@ export function Appearance({
               }
             />
           </label>
-          <h3>Terminal input</h3>
+          <h3>Terminal</h3>
           <Toggle
             label="Copy selected text automatically"
             value={behavior.copy_on_select}
@@ -397,6 +406,91 @@ export function Appearance({
             onChange={(update_check) =>
               setDraft((p) => ({ ...p, update_check }))
             }
+          />
+        </div>
+        <div
+          role="tabpanel"
+          id="settings-panel-notifications"
+          aria-labelledby="settings-tab-notifications"
+          hidden={tab !== "notifications"}
+        >
+          <h3>Background tabs</h3>
+          <label
+            className="preference-row"
+            data-setting="Tab flashing"
+            data-keywords="blink animation motion"
+          >
+            <span>
+              Tab flashing
+              <small>
+                Always also flashes tabs when Windows animations are off.
+              </small>
+            </span>
+            <select
+              aria-label="Tab flashing"
+              value={behavior.tab_flash}
+              onChange={(e) =>
+                setBehavior({
+                  tab_flash: e.target.value as Behavior["tab_flash"],
+                })
+              }
+            >
+              <option value="System">Follow Windows</option>
+              <option value="Always">Always</option>
+              <option value="Never">Dot only</option>
+            </select>
+          </label>
+          <Toggle
+            label="Terminal bell"
+            hint="Mark a tab when its terminal rings."
+            value={behavior.notify_bell}
+            onChange={(notify_bell) => setBehavior({ notify_bell })}
+          />
+          <Toggle
+            label="Waiting for input"
+            hint="Detect common password and confirmation prompts after 1.5 seconds."
+            value={behavior.notify_input}
+            onChange={(notify_input) => setBehavior({ notify_input })}
+          />
+          <Toggle
+            label="Command finished"
+            hint="Notify when a long command returns to the shell prompt."
+            value={behavior.notify_done && behavior.command_notice_secs > 0}
+            onChange={(notify_done) =>
+              setBehavior({
+                notify_done,
+                command_notice_secs: behavior.command_notice_secs || 30,
+              })
+            }
+          />
+          <label
+            className="preference-row"
+            data-setting="Long command notifications"
+          >
+            <span>
+              Minimum command duration
+              <small>Seconds. Set to 0 to disable.</small>
+            </span>
+            <input
+              aria-label="Command notification seconds"
+              type="number"
+              min={0}
+              max={3600}
+              value={behavior.command_notice_secs}
+              onChange={(e) =>
+                setBehavior({
+                  command_notice_secs: Number(e.target.value),
+                  notify_done: Number(e.target.value) > 0,
+                })
+              }
+            />
+          </label>
+          <h3>Windows</h3>
+          <Toggle
+            label="Flash the taskbar button"
+            hint="Request attention when YuuTerm is minimized or in the background."
+            value={behavior.notify_taskbar}
+            onChange={(notify_taskbar) => setBehavior({ notify_taskbar })}
           />
         </div>
         <div

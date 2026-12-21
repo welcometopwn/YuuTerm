@@ -146,6 +146,14 @@ impl server::Handler for SshFixture {
         }
         self.stats_count += 1;
         s.channel_success(id)?;
+        if std::env::var_os("YUUTERM_FIXTURE_STATS_TIMEOUT").is_some() {
+            println!("Statistics sample {}", self.stats_count);
+            if (2..=4).contains(&self.stats_count) {
+                // Leave only this exec channel unanswered. The session and
+                // subsequent exec channels remain available to the client.
+                return Ok(());
+            }
+        }
         let user = 100 + self.stats_count * 20;
         let idle = 500 + self.stats_count * 80;
         let rx = 100_000 + self.stats_count * 2048;

@@ -783,46 +783,38 @@ small,
   background: var(--side);
   border-bottom: 1px solid var(--line);
 }
-.tabs {
+.tab-swatches {
   display: flex;
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
+  align-items: center;
+  padding: 4px 0 7px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
 }
-.tab {
-  display: flex;
-  align-items: stretch;
-  border-right: 1px solid var(--line);
-  border-top: 2px solid transparent;
-  max-width: 240px;
+.context-menu .tab-swatches button {
+  display: grid;
+  place-items: center;
+  padding: 3px;
+  width: 24px;
+  height: 26px;
 }
-.tab.active {
-  background: var(--surface);
-  border-top-color: var(--accent);
-}
-.tab > button {
-  background: transparent;
-  border: 0;
-  border-radius: 0;
+.tab-swatches span {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  color: var(--surface);
   font-size: 12px;
-  padding: 0 10px;
-  white-space: nowrap;
-  overflow: hidden;
+  line-height: 1;
 }
-.tab > button:hover {
-  background: #ffffff08;
+.tab-swatches button:first-child span {
+  border: 1px solid var(--muted);
+  color: var(--text);
 }
-.tab .tab-close {
-  padding: 0 7px;
-}
-.tab.dragging {
-  opacity: 0.6;
-}
-.tab.drop-before {
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-.tab.drop-after {
-  box-shadow: inset -2px 0 0 var(--accent);
+.tab-swatches button:focus-visible span,
+.tab-swatches button[aria-checked="true"] span {
+  outline: 1px solid var(--text);
+  outline-offset: 2px;
 }
 .workspace {
   position: relative;
@@ -1463,7 +1455,20 @@ dialog pre {
   min-height: 0;
   flex: 1;
 }
+.shell-waiting {
+  padding: 0 12px 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.follow-shell[aria-pressed="true"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
 .file-host {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
   padding: 14px 12px 8px;
   font-size: 12px;
   overflow-wrap: anywhere;

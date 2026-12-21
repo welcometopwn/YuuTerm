@@ -35,6 +35,21 @@ const profile = (id: number, extra: Partial<Profile> = {}): Profile =>
     ...extra,
   }) as Profile;
 
+test("import review discloses a proxy even without SSH gateways", () => {
+  const p = profile(1, {
+    proxy: {
+      kind: "HttpConnect",
+      host: "proxy.example",
+      port: 8080,
+      authenticate: true,
+    },
+  });
+  assert.equal(
+    importGatewayNote(p),
+    "HTTP CONNECT proxy: proxy.example:8080 (asks for credentials)",
+  );
+});
+
 const manual = (host: string) => ({
   kind: "Manual" as const,
   host,
@@ -132,4 +147,14 @@ test("import preview names every gateway with account and port", () => {
     importGatewayNote(p),
     "Through SSH gateways: jump@bastion.example:2222 → jump2:22",
   );
+});
+
+test("the proxy precedes SSH gateways or connects directly to the target", () => {
+  const p = profile(1, {
+    proxy: { kind: "Socks5", host: "edge", port: 1080, authenticate: true },
+  });
+  assert.equal(gatewayPath(p, []), "This PC → edge:1080 → host1:22");
+  assert.equal(viaLabel(p, []), "via edge");
+  p.gateways = [manual("jump")];
+  assert.equal(gatewayPath(p, []), "This PC → edge:1080 → jump → host1:22");
 });

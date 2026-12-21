@@ -7,7 +7,12 @@ export type MenuAction = {
   destructive?: boolean;
   run: () => void;
 };
-export type MenuState = { x: number; y: number; actions: MenuAction[] };
+export type MenuState = {
+  x: number;
+  y: number;
+  actions: MenuAction[];
+  swatches?: (MenuAction & { color: string | null; selected: boolean })[];
+};
 
 export function ContextMenu({
   menu,
@@ -87,6 +92,29 @@ export function ContextMenu({
         }
       }}
     >
+      {menu.swatches && (
+        <div className="tab-swatches" role="group" aria-label="Tab color">
+          {menu.swatches.map((a) => (
+            <button
+              type="button"
+              key={a.label}
+              role="menuitemradio"
+              aria-checked={a.selected}
+              aria-label={a.label}
+              title={a.label}
+              disabled={a.disabled}
+              onClick={() => {
+                onClose();
+                a.run();
+              }}
+            >
+              <span style={{ backgroundColor: a.color ?? "transparent" }}>
+                {a.color ? (a.selected ? "✓" : "") : "×"}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
       {menu.actions.map((action) => (
         <button
           key={action.label}

@@ -18,7 +18,20 @@ export const localShellLabel = (s: LocalShell) =>
     Wsl: "WSL",
     Cygwin: "Cygwin",
   })[s];
+export const tabColors = {
+  Red: "#ff949b",
+  Orange: "#ffb574",
+  Yellow: "#f1da83",
+  Green: "#85dfac",
+  Teal: "#65d9d4",
+  Blue: "#8ac1ff",
+  Purple: "#c4a4ff",
+  Pink: "#f5a3d2",
+};
+export type TabColor = keyof typeof tabColors;
+export type TabStyle = { pinned: boolean; color: TabColor | null };
 export interface Profile {
+  tab?: TabStyle;
   id: number;
   name: string;
   icon?: string;
@@ -54,6 +67,8 @@ export interface Profile {
     clipboard: boolean;
     audio: "Local" | "Remote" | "Off";
     keyboard?: "Remote" | "Local";
+    local_task_view?: boolean;
+    shortcut_overrides?: Partial<Record<RdpShortcut, "Remote" | "Local">>;
     tools_sign_in?: RdpToolsSignIn;
     tools_key_file?: string;
   };
@@ -63,6 +78,12 @@ export interface Profile {
   credential_id?: string;
   /** SSH gateways (jump hosts) in connection order; absent or empty is direct. */
   gateways?: Gateway[];
+  proxy?: {
+    kind: "Socks5" | "HttpConnect";
+    host: string;
+    port: number;
+    authenticate: boolean;
+  };
   ssh: {
     x11_forward?: boolean;
     auth: "WindowsAgent" | "KeyFile" | "Password";
@@ -109,22 +130,34 @@ export interface Preferences {
   behavior?: Behavior;
 }
 export interface Behavior {
+  tab_flash: "System" | "Always" | "Never";
+  notify_bell: boolean;
+  notify_input: boolean;
+  notify_done: boolean;
+  notify_taskbar: boolean;
   files_on_connect: boolean;
   sftp_on_demand: boolean;
   confirm_close_connected: boolean;
   copy_on_select: boolean;
   right_click_paste: boolean;
   paste_confirm: boolean;
+  command_notice_secs: number;
   keepalive_secs: number;
   auto_reconnect: boolean;
 }
 export const defaultBehavior: Behavior = {
+  tab_flash: "System",
+  notify_bell: true,
+  notify_input: true,
+  notify_done: true,
+  notify_taskbar: true,
   files_on_connect: true,
   sftp_on_demand: false,
   confirm_close_connected: false,
   copy_on_select: false,
   right_click_paste: false,
   paste_confirm: true,
+  command_notice_secs: 30,
   keepalive_secs: 30,
   auto_reconnect: false,
 };
@@ -154,6 +187,7 @@ export interface Highlighting {
   rules: { keywords: string; color: string; regex?: boolean }[];
 }
 export interface Bootstrap {
+  measure_webgl?: boolean;
   rdp_probe: boolean;
   rdp_live: boolean;
   prefs: Preferences;
@@ -195,6 +229,8 @@ export interface Meta {
   files: FileEntry[] | null;
 }
 export interface Live {
+  shellPath?: string;
+  followShell?: boolean;
   telnetLineEditing?: boolean;
   protocol: Protocol;
   id: number;
@@ -203,6 +239,10 @@ export interface Live {
   logging?: OutputLogStatus | null;
 }
 export interface Poll {
+  reports?: {
+    directory: { path: string; marker: boolean } | null;
+    attention: import("./command-watch").Attention | null;
+  };
   meta: Meta | null;
   chunks: number[][];
   more: boolean;
@@ -229,6 +269,14 @@ export const statisticsItems = [
 ] as const;
 export type StatisticsItem = (typeof statisticsItems)[number][0];
 export type RdpToolsSignIn = "Password" | "Agent" | "KeyFile";
+export const rdpShortcuts = [
+  ["Windows", "Windows key and Win shortcuts"],
+  ["AltTab", "Alt+Tab"],
+  ["AltEsc", "Alt+Esc"],
+  ["CtrlEsc", "Ctrl+Esc"],
+  ["CtrlShiftEsc", "Ctrl+Shift+Esc"],
+] as const;
+export type RdpShortcut = (typeof rdpShortcuts)[number][0];
 export const rdpSettings = (p: Profile) => ({
   clipboard: true,
   audio: "Off" as "Local" | "Remote" | "Off",

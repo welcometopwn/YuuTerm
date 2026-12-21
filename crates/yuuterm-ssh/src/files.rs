@@ -413,6 +413,7 @@ pub(crate) async fn execute(
                 &target.path,
                 local,
                 if *edit { MAX_EDIT } else { MAX_TRANSFER },
+                None,
                 state,
                 wake,
             )
@@ -513,14 +514,21 @@ pub fn metadata_revision(attrs: &FileAttributes) -> String {
 fn progress(
     state: &watch::Sender<Snapshot>,
     wake: &Wake,
-    verb: &str,
-    bytes: u64,
-    last: &mut Instant,
+    report: crate::TransferProgress,
+    last: &mut Option<Instant>,
 ) {
-    if last.elapsed() >= Duration::from_millis(150) {
-        state.send_modify(|s| s.files_status = format!("{verb} · {bytes} bytes"));
+    if last.is_none_or(|at| at.elapsed() >= Duration::from_millis(150)) {
+        let verb = if report.upload {
+            "Uploading"
+        } else {
+            "Downloading"
+        };
+        state.send_modify(|s| {
+            s.files_status = format!("{verb} · {} bytes", report.bytes);
+            s.transfer = Some(report);
+        });
         wake();
-        *last = Instant::now();
+        *last = Some(Instant::now());
     }
 }
 
@@ -566,10 +574,20 @@ async fn download(
     path: &str,
     local: &Path,
     limit: u64,
+    tree_base: Option<u64>,
     state: &watch::Sender<Snapshot>,
     wake: &Wake,
 ) -> Result<FileResult> {
     let attrs = regular(sftp, path, limit).await?;
+    let report = |offset: u64| crate::TransferProgress {
+        upload: false,
+        bytes: tree_base.unwrap_or(0) + offset,
+        total: if tree_base.is_some() {
+            None
+        } else {
+            attrs.size
+        },
+    };
     let parent = local
         .parent()
         .context("Destination has no parent directory")?;
@@ -586,7 +604,8 @@ async fn download(
     let result = async {
         let mut hash = Sha256::new();
         let mut offset = 0;
-        let mut last = Instant::now();
+        let mut last = None;
+        progress(state, wake, report(0), &mut last);
         loop {
             match sftp.read(&handle, offset, CHUNK as u32).await {
                 Ok(data) => {
@@ -598,7 +617,7 @@ async fn download(
                     ensure!(offset <= limit, "File grew beyond transfer limit");
                     hash.update(&data.data);
                     file.write_all(&data.data).await?;
-                    progress(state, wake, "Downloading", offset, &mut last);
+                    progress(state, wake, report(offset), &mut last);
                 }
                 Err(SftpError::Status(s)) if s.status_code == StatusCode::Eof => break,
                 Err(e) => return Err(e.into()),
@@ -609,6 +628,7 @@ async fn download(
             "Remote file changed size during download; partial retained"
         );
         file.sync_all().await?;
+        progress(state, wake, report(offset), &mut None);
         Ok(FileResult {
             bytes: offset,
             properties: Some(attrs.clone().into()),
@@ -832,7 +852,7 @@ async fn download_tree(
 ) -> Result<FileResult> {
     let attrs = sftp.lstat(path).await?.attrs;
     if !attrs.is_dir() || attrs.is_symlink() {
-        return download(sftp, path, local, MAX_TRANSFER, state, wake).await;
+        return download(sftp, path, local, MAX_TRANSFER, None, state, wake).await;
     }
     let mut result = FileResult::default();
     let mut visited = 0;
@@ -874,6 +894,7 @@ async fn download_tree(
                     &child,
                     &local_child,
                     MAX_TRANSFER - result.bytes,
+                    Some(result.bytes),
                     state,
                     wake,
                 )
@@ -948,7 +969,13 @@ async fn upload(
         let mut hash = Sha256::new();
         let mut offset = 0;
         let mut buffer = vec![0; CHUNK];
-        let mut last = Instant::now();
+        let report = |bytes| crate::TransferProgress {
+            upload: true,
+            bytes,
+            total: Some(metadata.len()),
+        };
+        let mut last = None;
+        progress(state, wake, report(0), &mut last);
         loop {
             let n = file.read(&mut buffer).await?;
             if n == 0 {
@@ -961,8 +988,9 @@ async fn upload(
             hash.update(&buffer[..n]);
             sftp.write(&handle, offset, buffer[..n].to_vec()).await?;
             offset += n as u64;
-            progress(state, wake, "Uploading", offset, &mut last);
+            progress(state, wake, report(offset), &mut last);
         }
+        progress(state, wake, report(offset), &mut None);
         ensure!(
             offset == metadata.len(),
             "Local file changed size during upload"

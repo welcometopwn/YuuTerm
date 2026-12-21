@@ -11,6 +11,7 @@ import {
   Folder,
   File as FileIcon,
   ArrowUp,
+  FolderSync,
   RefreshCw,
   Play,
   Upload,
@@ -27,6 +28,8 @@ import { WindowsPermissions } from "./WindowsPermissions";
 import { PosixPermissions } from "./PosixPermissions";
 import { Modal } from "./Modal";
 import { ContextMenu } from "./ContextMenu";
+import { TransferList } from "./TransferList";
+import { transfers } from "./transfer-queue";
 import type { Live, FileEntry } from "./types";
 import { quotedPath, displayName, windowsDrivePath } from "./input-policy";
 import { selectEntry } from "./file-selection";
@@ -143,6 +146,7 @@ export function Files({
   expanded = false,
   onResize,
   onFolderSizes,
+  onFollowShell,
 }: {
   onEditOpened: () => void;
   onFocusTerminal: () => void;
@@ -152,6 +156,7 @@ export function Files({
   expanded?: boolean;
   onResize?: (expanded: boolean) => void;
   /** Opens the SSH tools storage view for a folder; absent where unsupported. */
+  onFollowShell?: (id: number, follow: boolean) => void;
   onFolderSizes?: (path: string) => void;
   live?: Live;
   error: (e: unknown) => void;
@@ -244,6 +249,45 @@ export function Files({
     );
   }, [live?.id, live?.meta?.path, live?.meta?.connected, live?.meta?.finished]);
   useEffect(() => () => navigation.current!.dispose(), []);
+  const followed = useRef<{ id: number; path: string } | null>(null);
+  const ready =
+    !!live?.meta?.path && !!live.meta.connected && !live.meta.finished;
+  useEffect(() => {
+    if (!live?.followShell) followed.current = null;
+    if (
+      !live?.followShell ||
+      (followed.current?.id === live.id &&
+        followed.current.path === live.shellPath) ||
+      !live.shellPath ||
+      !ready ||
+      busy ||
+      dialog ||
+      newFile ||
+      fileMenu ||
+      bulkDelete
+    )
+      return;
+    const { id, shellPath } = live;
+    const timer = setTimeout(() => {
+      followed.current = { id, path: shellPath };
+      if (
+        current.current?.id === id &&
+        current.current.meta?.path !== shellPath
+      )
+        navigation.current!.navigate(id, { kind: "path", path: shellPath });
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [
+    live?.id,
+    live?.shellPath,
+    live?.followShell,
+    ready,
+    busy,
+    dialog,
+    newFile,
+    fileMenu,
+    bulkDelete,
+  ]);
   const sftpWaiting =
     !!live?.meta?.sftp_waiting && !!live.meta.connected && !live.meta.finished;
   useEffect(() => {
@@ -329,18 +373,11 @@ export function Files({
           y > rect.bottom
         )
           return;
-        const directory = live.meta.path;
-        void invoke<{ uploaded: number; bytes: number; skipped: string[] }>(
-          "file_upload_dropped",
-          { id: live.id, path: directory, token: event.payload.token },
-        )
-          .then((r) => {
-            error(
-              `Uploaded ${r.uploaded} file${r.uploaded === 1 ? "" : "s"} (${r.bytes} bytes)` +
-                (r.skipped.length ? `; skipped: ${r.skipped.join(", ")}` : ""),
-            );
-            void invoke("session_browse", { id: live.id, path: directory });
-          })
+        void invoke<Picked>("transfer_take_drop", {
+          id: live.id,
+          token: event.payload.token,
+        })
+          .then((picked) => queueUploads(live.id, live.meta!.path, picked))
           .catch(error);
       },
     );
@@ -348,6 +385,38 @@ export function Files({
       void pending.then((unlisten) => unlisten()).catch(() => {});
     };
   }, []);
+  type Picked = {
+    uploads: { token: number; name: string; size: number | null }[];
+    skipped: string[];
+  };
+  const queueUploads = (id: number, directory: string, picked: Picked) => {
+    transfers.enqueue(
+      id,
+      picked.uploads.map((u) => ({
+        name: u.name,
+        total: u.size,
+        job: { kind: "upload" as const, token: u.token, directory },
+      })),
+    );
+    if (picked.skipped.length)
+      error(
+        `Skipped (not a regular file or invalid name): ${picked.skipped.join(", ")}`,
+      );
+  };
+  const pickUploads = async () => {
+    const live = current.current;
+    if (!live?.meta?.path) return;
+    const directory = live.meta.path;
+    try {
+      queueUploads(
+        live.id,
+        directory,
+        await invoke<Picked>("transfer_pick_uploads", { id: live.id }),
+      );
+    } catch (e) {
+      error(e);
+    }
+  };
   const join = (name: string) =>
     `${live?.meta?.path.replace(/\/$/, "") ?? ""}/${name}`;
   const browse = (path: string) => {
@@ -445,29 +514,44 @@ export function Files({
   };
   const downloadSelected = async (items: Target[] = targets) => {
     if (!live || operation.current || !items.length) return;
+    if (items.length > 100)
+      return error("Select up to 100 files or folders per batch.");
     operation.current = true;
+    const id = live.id;
     try {
-      const result = await run<{
-        completed: number;
-        problem: string | null;
-        cancelled: boolean;
-        skipped: number;
-      }>(live.id, "files_download", { paths: items.map((t) => t.path) });
-      if (result && !result.cancelled) {
-        const skipped = result.skipped
-          ? ` · ${result.skipped} symlinks/special files skipped`
-          : "";
-        if (result.problem)
-          setProblem(
-            `${result.completed} downloaded${skipped}. ${result.problem}`,
-          );
-        else {
-          setSelected([]);
-          error(
-            `Downloaded ${result.completed} ${result.completed === 1 ? "item" : "items"}${skipped}`,
-          );
-        }
-      }
+      const folder = await invoke<{ token: number; label: string } | null>(
+        "transfer_pick_folder",
+        { id },
+      );
+      if (!folder) return;
+      const keys = transfers.enqueue(
+        id,
+        items.map((t) => ({
+          name: t.entry.name,
+          total: t.entry.directory ? null : (t.entry.size ?? null),
+          job: {
+            kind: "download" as const,
+            path: t.path,
+            folder: folder.token,
+          },
+        })),
+      );
+      setSelected([]);
+      void transfers.settled(keys).then((done) => {
+        const completed = done.filter((i) => i.state === "done");
+        const skipped = completed.reduce((sum, i) => sum + i.skipped, 0);
+        const failed = done.length - completed.length;
+        if (!done.length) return;
+        (failed ? error : notify)(
+          `Downloaded ${completed.length} ${completed.length === 1 ? "item" : "items"} to ${folder.label}` +
+            (skipped ? ` · ${skipped} symlinks/special files skipped` : "") +
+            (failed
+              ? ` · ${failed} failed or cancelled; retry in Transfers`
+              : ""),
+        );
+      });
+    } catch (e) {
+      error(e);
     } finally {
       operation.current = false;
     }
@@ -657,15 +741,22 @@ export function Files({
       onEditOpened();
     }
   };
-  const transfer = async (id: number, path: string, upload: boolean) => {
-    const result = await run<{ cancelled: boolean; bytes: number }>(
-      id,
-      "file_transfer",
-      { path, upload },
-    );
-    if (result && !result.cancelled) {
-      setDialog(null);
-      notify(`${upload ? "Uploaded" : "Downloaded"} ${result.bytes} bytes`);
+  const saveAs = async ({ id, path, entry }: Target) => {
+    try {
+      const folder = await invoke<number | null>("transfer_save_as", {
+        id,
+        path,
+      });
+      if (folder !== null)
+        transfers.enqueue(id, [
+          {
+            name: entry.name,
+            total: entry.size,
+            job: { kind: "download", path, folder },
+          },
+        ]);
+    } catch (e) {
+      error(e);
     }
   };
   const copy = (text: string) => {
@@ -742,8 +833,30 @@ export function Files({
       {live ? (
         <>
           <div className="file-host">
-            {live.meta?.endpoint ?? "Connecting…"}
+            <span>{live.meta?.endpoint ?? "Connecting…"}</span>
+            {onFollowShell && live.protocol === "Ssh" && (
+              <button
+                type="button"
+                className="icon follow-shell"
+                aria-label="Follow shell directory"
+                title={
+                  live.followShell
+                    ? "Stop following the shell directory"
+                    : "Follow shell directory"
+                }
+                aria-pressed={!!live.followShell}
+                disabled={!connected}
+                onClick={() => onFollowShell(live.id, !live.followShell)}
+              >
+                <FolderSync size={15} />
+              </button>
+            )}
           </div>
+          {live.followShell && !live.shellPath && (
+            <div className="shell-waiting">
+              Waiting for a prompt with a directory…
+            </div>
+          )}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -803,12 +916,10 @@ export function Files({
             </button>
             <button
               className="icon"
-              title="Upload file"
+              title="Upload files"
               aria-label="Upload file"
-              disabled={!connected || busy || !live.meta?.path}
-              onClick={() =>
-                void transfer(live.id, live.meta?.path ?? ".", true)
-              }
+              disabled={!connected || !live.meta?.path}
+              onClick={() => void pickUploads()}
             >
               <Upload />
             </button>
@@ -875,6 +986,7 @@ export function Files({
             {live.meta?.files_status ?? "Waiting for SSH"}
             {selected.length > 0 && ` · ${selected.length} selected`}
           </div>
+          <TransferList liveId={live.id} />
           {problem && !recovering && (
             <div className="file-error" role="alert">
               {problem}
@@ -1459,12 +1571,7 @@ export function Files({
                           {
                             label: "Download",
                             disabled: busy || !connected,
-                            run: () =>
-                              void transfer(
-                                fileMenu.target!.id,
-                                fileMenu.target!.path,
-                                false,
-                              ),
+                            run: () => void saveAs(fileMenu.target!),
                           },
                         ]
                       : fileMenu.target!.entry.symlink

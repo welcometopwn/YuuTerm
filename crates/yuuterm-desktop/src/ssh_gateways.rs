@@ -55,10 +55,26 @@ pub(crate) fn sign_in(
     parent: HWND,
     state: &Backend,
     owner: &Profile,
-) -> Result<(Vec<Hop>, Vec<Option<SavedPassword>>), String> {
-    if owner.gateways.is_empty() {
+) -> Result<(yuuterm_ssh::Route, Vec<Option<SavedPassword>>), String> {
+    if !owner.uses_route() {
         return Ok(Default::default());
     }
+    let proxy_credentials = if let Some(proxy) = owner.proxy.as_ref().filter(|p| p.authenticate) {
+        let prompt = credentials::prompt_once(
+            parent,
+            "Proxy sign-in",
+            &format!("Sign in to the proxy at {}:{}.", proxy.host, proxy.port),
+            "",
+            true,
+        )?
+        .ok_or("Proxy sign-in cancelled")?;
+        Some(yuuterm_ssh::ProxyCredentials {
+            username: Zeroizing::new(prompt.username),
+            password: Zeroizing::new(prompt.secret.expose_for_authentication().to_owned()),
+        })
+    } else {
+        None
+    };
     let profiles = lock(&state.config)?.prefs.profiles.clone();
     let resolved = yuuterm_core::resolve_gateways(owner, &profiles)?;
     let total = resolved.len();
@@ -101,7 +117,13 @@ pub(crate) fn sign_in(
         hops.push(Hop { gateway, password });
         saved.push(used);
     }
-    Ok((hops, saved))
+    Ok((
+        yuuterm_ssh::Route {
+            hops,
+            proxy_credentials,
+        },
+        saved,
+    ))
 }
 
 /// Hop identities are backend-owned: keep an old one only for the same
@@ -221,7 +243,7 @@ pub(crate) async fn prepare(
     profile: &Profile,
 ) -> Result<Option<Forward>, String> {
     use tauri::Manager;
-    if profile.gateways.is_empty() {
+    if !profile.uses_route() {
         return Ok(None);
     }
     profile.validate()?;

@@ -80,6 +80,7 @@ export async function measureWorkspace(ids: number[]) {
     await invoke("capture_metrics", {
       report: {
         phase: "complete",
+        renderers: ids.map((id) => host(id)?.dataset.renderer ?? "unknown"),
         passed: true,
         connections: ids.length,
         frontend_ready_ms: readyMs,
@@ -100,6 +101,7 @@ export async function measureWorkspace(ids: number[]) {
     await invoke("capture_metrics", {
       report: {
         phase: "complete",
+        renderers: ids.map((id) => host(id)?.dataset.renderer ?? "unknown"),
         passed: false,
         error: String(e),
         connections: ids.length,

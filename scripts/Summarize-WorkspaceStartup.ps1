@@ -25,6 +25,17 @@ $rows = @($data.runs | ForEach-Object {
 })
 $rows | Format-Table -AutoSize
 $data.runs | ForEach-Object {
+    $renderers = @($_.workload.renderers | Where-Object { $_ } | Group-Object | ForEach-Object { "$($_.Count) $($_.Name)" })
+    [pscustomobject]@{
+        repeat = $_.repeat
+        sessions = $_.connections
+        renderers = if ($renderers.Count) { $renderers -join ', ' } else { 'unrecorded' }
+        frontend_ready_ms = [Math]::Round($_.idle_report.frontend_ready_ms, 1)
+        echo_median_ms = [Math]::Round($_.workload.echo_median_ms, 2)
+        echo_p95_ms = [Math]::Round($_.workload.echo_p95_ms, 2)
+        flood_lines = $_.workload.flood_lines
+        flood_ms = [Math]::Round($_.workload.flood_observed_ms, 2)
+    } | Format-List
     $stages = @($_.idle_report.backend_startup | ForEach-Object { $_.stages } | Where-Object { $_ })
     if ($stages.Count) {
         [pscustomobject]@{

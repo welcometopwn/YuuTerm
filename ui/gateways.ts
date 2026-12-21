@@ -29,6 +29,7 @@ export function gatewayName(g: Gateway, profiles: Profile[]): string {
 export function gatewayPath(profile: Profile, profiles: Profile[]): string {
   return [
     "This PC",
+    ...(profile.proxy ? [`${profile.proxy.host}:${profile.proxy.port}`] : []),
     ...(profile.gateways ?? []).map((g) => gatewayName(g, profiles)),
     `${profile.host}:${profile.port}`,
   ].join(" → ");
@@ -36,6 +37,10 @@ export function gatewayPath(profile: Profile, profiles: Profile[]): string {
 
 export function viaLabel(profile: Profile, profiles: Profile[]): string {
   const gateways = profile.gateways ?? [];
+  if (profile.proxy)
+    return gateways.length
+      ? `via proxy + ${gateways.length} SSH`
+      : `via ${profile.proxy.host}`;
   if (!gateways.length) return "";
   if (gateways.length === 1) return `via ${gatewayName(gateways[0], profiles)}`;
   return `via ${gateways.length} gateways`;
@@ -62,7 +67,16 @@ export function importGatewayNote(profile: Profile): string {
       ? `${g.username ? `${g.username}@` : ""}${g.host}:${g.port}`
       : "saved session",
   );
-  return hops.length ? `Through SSH gateways: ${hops.join(" → ")}` : "";
+  const proxy = profile.proxy;
+  const route = [];
+  if (proxy) {
+    const type = proxy.kind === "Socks5" ? "SOCKS5" : "HTTP CONNECT";
+    route.push(
+      `${type} proxy: ${proxy.host}:${proxy.port}${proxy.authenticate ? " (asks for credentials)" : ""}`,
+    );
+  }
+  if (hops.length) route.push(`Through SSH gateways: ${hops.join(" → ")}`);
+  return route.join(" → ");
 }
 
 /** Sessions that stay and use one of `deleted` as gateway. */

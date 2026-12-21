@@ -51,6 +51,25 @@ impl Protocol {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TabStyle {
+    pub pinned: bool,
+    pub color: Option<TabColor>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TabColor {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Teal,
+    Blue,
+    Purple,
+    Pink,
+}
+
 /// A bookmark ID must never be reused as a live connection incarnation ID.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,6 +97,8 @@ pub struct Profile {
     pub font_family: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<TabStyle>,
     #[serde(default)]
     pub statistics_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -103,6 +124,8 @@ pub struct Profile {
     /// SSH gateways (jump hosts) in connection order; empty is direct.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gateways: Vec<Gateway>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Proxy>,
 }
 
 /// Where remote audio plays. Values match the Microsoft control's
@@ -125,6 +148,17 @@ pub enum RdpKeyboard {
     Local,
 }
 
+/// Windows-key chords share their initial modifier press. Keep them on one
+/// desktop for the full press/release sequence.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub enum RdpShortcut {
+    Windows,
+    AltTab,
+    AltEsc,
+    CtrlEsc,
+    CtrlShiftEsc,
+}
+
 /// Deliberate per-session RDP channels; everything else stays off. The
 /// clipboard (text and files, both directions) is on by default at the user's
 /// request (18 October 2026), like mstsc.
@@ -134,6 +168,10 @@ pub struct RdpSettings {
     pub clipboard: bool,
     pub audio: RdpAudio,
     pub keyboard: RdpKeyboard,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shortcut_overrides: std::collections::BTreeMap<RdpShortcut, RdpKeyboard>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_task_view: bool,
     /// How the remote tools (an SSH session to the same host) sign in.
     pub tools_sign_in: RdpToolsSignIn,
     pub tools_key_file: String,
@@ -144,9 +182,29 @@ impl Default for RdpSettings {
             clipboard: true,
             audio: RdpAudio::default(),
             keyboard: RdpKeyboard::default(),
+            shortcut_overrides: Default::default(),
+            local_task_view: false,
             tools_sign_in: RdpToolsSignIn::default(),
             tools_key_file: String::new(),
         }
+    }
+}
+
+impl RdpSettings {
+    pub fn remote_shortcuts(&self) -> u32 {
+        use RdpShortcut::*;
+        [Windows, AltTab, AltEsc, CtrlEsc, CtrlShiftEsc]
+            .into_iter()
+            .filter(|key| {
+                self.shortcut_overrides.get(key).unwrap_or(&self.keyboard) == &RdpKeyboard::Remote
+            })
+            .fold(0, |mask, key| mask | key.bit())
+    }
+}
+
+impl RdpShortcut {
+    pub fn bit(self) -> u32 {
+        1 << (self as u32)
     }
 }
 
@@ -381,6 +439,7 @@ impl Default for Profile {
             font_size: None,
             font_family: None,
             font_color: None,
+            tab: None,
             statistics_enabled: None,
             statistics_hidden: Vec::new(),
             logging: LoggingSettings::default(),
@@ -392,6 +451,7 @@ impl Default for Profile {
             vnc: vnc::VncSettings::default(),
             credential_id: String::new(),
             gateways: Vec::new(),
+            proxy: None,
         }
     }
 }
@@ -592,6 +652,25 @@ impl BroadcastTargets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rdp_shortcuts_inherit_legacy_defaults_and_round_trip_exceptions() {
+        let mut settings: RdpSettings = serde_json::from_str(r#"{"keyboard":"Local"}"#).unwrap();
+        assert_eq!(settings.remote_shortcuts(), 0);
+        assert!(!settings.local_task_view);
+        settings
+            .shortcut_overrides
+            .insert(RdpShortcut::Windows, RdpKeyboard::Remote);
+        settings.local_task_view = true;
+        let encoded = serde_json::to_string(&settings).unwrap();
+        let restored: RdpSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored.remote_shortcuts(), RdpShortcut::Windows.bit());
+        assert!(restored.local_task_view);
+        assert!(
+            serde_json::from_str::<RdpSettings>(r#"{"shortcut_overrides":{"Unknown":"Remote"}}"#)
+                .is_err()
+        );
+    }
 
     #[test]
     fn rdp_tools_sign_in_defaults_to_password_for_older_bookmarks() {

@@ -52,14 +52,27 @@ pub struct Preferences {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TabFlash {
+    System,
+    Always,
+    Never,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Behavior {
+    pub tab_flash: TabFlash,
+    pub notify_bell: bool,
+    pub notify_input: bool,
+    pub notify_done: bool,
+    pub notify_taskbar: bool,
     pub files_on_connect: bool,
     pub sftp_on_demand: bool,
     pub confirm_close_connected: bool,
     pub copy_on_select: bool,
     pub right_click_paste: bool,
     pub paste_confirm: bool,
+    pub command_notice_secs: u16,
     pub keepalive_secs: u16,
     pub auto_reconnect: bool,
 }
@@ -67,12 +80,18 @@ pub struct Behavior {
 impl Default for Behavior {
     fn default() -> Self {
         Self {
+            tab_flash: TabFlash::System,
+            notify_bell: true,
+            notify_input: true,
+            notify_done: true,
+            notify_taskbar: true,
             files_on_connect: true,
             sftp_on_demand: false,
             confirm_close_connected: false,
             copy_on_select: false,
             right_click_paste: false,
             paste_confirm: true,
+            command_notice_secs: 30,
             keepalive_secs: 30,
             auto_reconnect: false,
         }
@@ -81,6 +100,9 @@ impl Default for Behavior {
 
 impl Behavior {
     pub fn validate(&self) -> Result<(), String> {
+        if self.command_notice_secs > 3600 {
+            return Err("Command notification delay must be 0–3600 seconds.".into());
+        }
         if self.keepalive_secs != 0 && !(5..=3600).contains(&self.keepalive_secs) {
             return Err("SSH keepalive must be off or 5–3600 seconds.".into());
         }
@@ -429,7 +451,7 @@ impl Preferences {
         if self.version != 1
             || !validate_terminal_font(&self.font_family)
             || !validate_theme(&self.theme)
-            || !(0..=10_000).contains(&self.scrollback_lines)
+            || !(0..=100_000).contains(&self.scrollback_lines)
             || self.profiles.len() > 1000
             || !self.font_size.is_finite()
             || !(8.0..=32.0).contains(&self.font_size)
@@ -751,7 +773,7 @@ mod tests {
         prefs.highlighting.ipv6_color = "#ffffff".into();
         assert!(!prefs.highlighting.rules[0].regex);
         prefs.font_family = "Consolas".into();
-        prefs.scrollback_lines = 1000;
+        prefs.scrollback_lines = 100_000;
         prefs.highlighting.rules[0].regex = true;
         prefs.highlighting.rules[0].keywords = "warn[0-9]+|error".into();
         prefs.validate().unwrap();
@@ -761,12 +783,12 @@ mod tests {
         save_to(&prefs, &path).unwrap();
         let loaded = load_from(&path).unwrap();
         assert_eq!(loaded.font_family, "Consolas");
-        assert_eq!(loaded.scrollback_lines, 1000);
+        assert_eq!(loaded.scrollback_lines, 100_000);
         assert!(loaded.highlighting.rules[0].regex);
         assert_eq!(loaded.highlighting.ipv6_color, "#ffffff");
         assert_eq!(loaded.highlighting.ipv4_color, "#89b4fa");
         let original = std::fs::read(&path).unwrap();
-        prefs.scrollback_lines = 10_001;
+        prefs.scrollback_lines = 100_001;
         assert!(save_to(&prefs, &path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);
         prefs.scrollback_lines = 1000;
@@ -867,6 +889,20 @@ mod tests {
                 .unwrap()
                 .update_check
         );
+    }
+
+    #[test]
+    fn notification_preferences_preserve_old_defaults_and_round_trip() {
+        let mut b: Behavior = serde_json::from_str(r#"{"command_notice_secs":0}"#).unwrap();
+        assert_eq!(b.tab_flash, TabFlash::System);
+        assert!(b.notify_input && b.notify_bell && b.notify_taskbar);
+        assert_eq!(b.command_notice_secs, 0);
+        b.tab_flash = TabFlash::Always;
+        b.notify_input = false;
+        b.notify_done = false;
+        let saved = serde_json::to_string(&b).unwrap();
+        assert_eq!(serde_json::from_str::<Behavior>(&saved).unwrap(), b);
+        assert!(serde_json::from_str::<Behavior>(r#"{"tab_flash":"bad"}"#).is_err());
     }
 
     #[test]

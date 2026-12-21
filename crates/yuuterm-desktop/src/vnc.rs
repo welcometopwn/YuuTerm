@@ -194,7 +194,7 @@ fn start_transport(
     trust: VncTrust,
     forward: Option<&super::ssh_gateways::Forward>,
 ) -> Result<Handle, String> {
-    if !profile.gateways.is_empty() && forward.is_none() {
+    if profile.uses_route() && forward.is_none() {
         return Err("SSH gateway transport ended; reconnect opens a new one".into());
     }
     match forward {
