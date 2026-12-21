@@ -5,6 +5,16 @@ import {
   useState,
   type MutableRefObject,
 } from "react";
+import { promptDirectory, shellDirectory } from "./shell-directory";
+import {
+  CommandWatch,
+  completionText,
+  inputPrompt,
+  isFocusReport,
+  type Attention,
+  type Completion,
+} from "./command-watch";
+import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -68,9 +78,12 @@ interface Props {
   theme: ITheme;
   highlighting: Highlighting;
   behavior?: Behavior;
+  onDirectory?: (id: number, path: string, marker: boolean) => void;
   onMeta: (id: number, m: Meta) => void;
   onLogging: (id: number, logging: OutputLogStatus | null) => void;
   onError: (error: string) => void;
+  onCompletion: (text: string) => void;
+  onAttention?: (kind: Attention) => void;
   onPaste: (id: number, text: string, send: () => void) => void;
   onFocus: () => void;
   fixture: boolean;
@@ -198,7 +211,10 @@ export function TerminalPane(props: Props) {
     if (current.current.gpu) {
       try {
         const gpu = new WebglAddon();
-        gpu.onContextLoss(() => gpu.dispose());
+        gpu.onContextLoss(() => {
+          gpu.dispose();
+          element.dataset.renderer = "dom";
+        });
         term.loadAddon(gpu);
         element.dataset.renderer = "webgl";
       } catch {
@@ -232,6 +248,87 @@ export function TerminalPane(props: Props) {
     const target = popout ? {} : { id };
     const command = (name: "poll" | "input" | "resize") =>
       popout ? `popout_${name}` : `session_${name}`;
+    const watch = new CommandWatch();
+    const threshold = () =>
+      current.current.behavior?.notify_done === false
+        ? 0
+        : (current.current.behavior?.command_notice_secs ?? 30);
+    const cursorLine = () => {
+      const b = term.buffer.active;
+      return (
+        b
+          .getLine(b.baseY + b.cursorY)
+          ?.translateToString(false, 0, b.cursorX) ?? ""
+      );
+    };
+    const attend = (kind: Attention) => {
+      if (stopped || finished) return;
+      current.current.onAttention?.(kind);
+      if (
+        !current.current.fixture &&
+        current.current.behavior?.notify_taskbar !== false &&
+        (!document.hasFocus() || document.hidden)
+      )
+        void getCurrentWindow()
+          .requestUserAttention(UserAttentionType.Informational)
+          .catch(() => {});
+    };
+    const completed = (result?: Completion) => {
+      if (!result || stopped || finished) return;
+      current.current.onCompletion(completionText(result));
+      attend("done");
+    };
+    let lastBell = -Infinity;
+    const bell = term.onBell(() => {
+      if (current.current.behavior?.notify_bell === false) return;
+      const now = performance.now();
+      if (now - lastBell < 1000) return;
+      lastBell = now;
+      attend("bell");
+    });
+    let askTimer: ReturnType<typeof setTimeout> | undefined;
+    let asked: string | undefined;
+    const watchQuestion = () => {
+      clearTimeout(askTimer);
+      askTimer = setTimeout(() => {
+        const b = term.buffer.active;
+        if (stopped || finished || b.type !== "normal") return;
+        const line = cursorLine();
+        const key = `${b.baseY + b.cursorY}:${line}`;
+        if (
+          current.current.behavior?.notify_input === false ||
+          key === asked ||
+          !inputPrompt(line)
+        )
+          return;
+        asked = key;
+        attend("input");
+      }, 1500);
+    };
+    let directoryMarkers = false;
+    let lastDirectory: string | undefined;
+    const directory = (path: string | undefined, marker = false) => {
+      if (!path || (directoryMarkers && !marker)) return;
+      const firstMarker = marker && !directoryMarkers;
+      if (marker) directoryMarkers = true;
+      if (path === lastDirectory && !firstMarker) return;
+      lastDirectory = path;
+      current.current.onDirectory?.(id, path, marker);
+    };
+    const markers = [7, 133, 633].map((code) =>
+      term.parser.registerOscHandler(code, (data) => {
+        if (code === 7 || (code === 633 && data.startsWith("P;Cwd="))) {
+          if (!finished && !stopped && current.current.protocol === "Ssh") {
+            const path = shellDirectory(code, data);
+            directory(path, true);
+          }
+          return true;
+        }
+        if (!threshold()) watch.reset();
+        else completed(watch.marker(data, performance.now(), threshold()));
+        return true;
+      }),
+    );
     const serializer = new SerializeAddon();
     term.loadAddon(serializer);
     // take() parks the poll loop between iterations so no output is fetched
@@ -264,11 +361,22 @@ export function TerminalPane(props: Props) {
       if (!stopped) current.current.onError(String(e));
     };
     const send = (data: string) => {
+      // A terminal focus report leaves the pending question unanswered.
+      if (!isFocusReport(data)) {
+        clearTimeout(askTimer);
+        asked = undefined;
+      }
       const bytes = new TextEncoder().encode(data);
       if (bytes.length > 16384 || pendingInputs >= 32) {
         fail("Terminal input is too large or busy; nothing was queued.");
         return;
       }
+      if (
+        (data === "\r" || data === "\n") &&
+        threshold() &&
+        term.buffer.active.type === "normal"
+      )
+        watch.submitted(cursorLine(), performance.now());
       pendingInputs++;
       tail = tail
         .then(async () => {
@@ -403,7 +511,9 @@ export function TerminalPane(props: Props) {
             waitMs: 200,
           });
           if (stopped) break;
+          if (p.chunks.length) clearTimeout(askTimer);
           if (!popout && !!p.popped !== wasPopped) {
+            watch.reset();
             wasPopped = !!p.popped;
             setPopped(wasPopped);
             if (!wasPopped) {
@@ -448,12 +558,56 @@ export function TerminalPane(props: Props) {
               send("ui-stream-check\r");
             }
           }
-          for (const chunk of p.chunks) {
-            if (stopped) break;
-            await new Promise<void>((resolve) =>
-              term.write(new Uint8Array(chunk), resolve),
-            );
+          if (p.reports && !finished) {
+            const report = p.reports.directory;
+            if (report) directory(report.path, report.marker);
+            if (p.reports.attention)
+              current.current.onAttention?.(p.reports.attention);
           }
+          if (p.chunks.length) {
+            // xterm consumes writes in order. Drain the bounded poll in one
+            // turn and wait for its last chunk before requesting more data.
+            await new Promise<void>((resolve) => {
+              p.chunks.forEach((chunk, index) => {
+                term.write(
+                  new Uint8Array(chunk),
+                  index === p.chunks.length - 1 ? resolve : undefined,
+                );
+              });
+            });
+          }
+          if (
+            !directoryMarkers &&
+            !stopped &&
+            !finished &&
+            !p.more &&
+            p.chunks.length &&
+            current.current.protocol === "Ssh" &&
+            term.buffer.active.type === "normal"
+          ) {
+            const buffer = term.buffer.active;
+            let row = buffer.baseY + buffer.cursorY;
+            let line = cursorLine();
+            while (
+              row > 0 &&
+              buffer.getLine(row)?.isWrapped &&
+              line.length <= 4096
+            ) {
+              line =
+                (buffer.getLine(--row)?.translateToString(false) ?? "") + line;
+            }
+            directory(promptDirectory(line));
+          }
+          if (p.chunks.length && !p.more) watchQuestion();
+          if (finished || !threshold()) watch.reset();
+          else if (
+            p.chunks.length &&
+            watch.waitingForPrompt &&
+            term.buffer.active.type === "normal"
+          )
+            completed(
+              watch.output(cursorLine(), performance.now(), threshold()),
+            );
           if (current.current.fixture) {
             const b = term.buffer.active;
             element.dataset.scrollbackLimit = String(term.options.scrollback);
@@ -538,6 +692,8 @@ export function TerminalPane(props: Props) {
     };
     return () => {
       stopped = true;
+      clearTimeout(askTimer);
+      bell.dispose();
       handOff.resume();
       popOut.current = () => {};
       if (current.current.handOff?.current === handOff)
@@ -548,6 +704,7 @@ export function TerminalPane(props: Props) {
       observer.disconnect();
       input.dispose();
       osc.dispose();
+      markers.forEach((marker) => marker.dispose());
       colors.dispose();
       search.current = null;
       highlighting.current = null;

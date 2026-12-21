@@ -68,9 +68,9 @@ export function RdpTools({
   onPopOut: () => void;
   onClose: () => void;
 }) {
-  const [ssh, setSsh] = useState<"checking" | "available" | "missing">(
-    "checking",
-  );
+  const [ssh, setSsh] = useState<
+    "checking" | "available" | "missing" | "routed"
+  >("checking");
   const [open, setOpen] = useState<Pane[]>(["files"]);
   const [weights, setWeights] = useState(readWeights);
   const panes = useRef<Partial<Record<Pane, HTMLDivElement | null>>>({});
@@ -125,8 +125,13 @@ export function RdpTools({
   useEffect(() => {
     let current = true;
     setSsh("checking");
-    void invoke<boolean>("rdp_ssh_available", { profileId: profile.id })
-      .then((ok) => current && setSsh(ok ? "available" : "missing"))
+    setProbeError("");
+    void invoke<boolean | null>("rdp_ssh_available", { profileId: profile.id })
+      .then(
+        (ok) =>
+          current &&
+          setSsh(ok === null ? "routed" : ok ? "available" : "missing"),
+      )
       .catch((e) => {
         if (!current) return;
         setProbeError(String(e));
@@ -135,7 +140,7 @@ export function RdpTools({
     return () => {
       current = false;
     };
-  }, [profile.id, profile.host]);
+  }, [profile.id, profile.host, !!profile.proxy, profile.gateways?.length]);
   const connected = !!live?.meta?.connected && !live.meta.finished;
   const run = (command: string) =>
     live &&
@@ -238,10 +243,13 @@ export function RdpTools({
           {probeError && <span data-probe-error> ({probeError})</span>}
         </p>
       )}
-      {ssh === "available" && !live && (
+      {(ssh === "available" || ssh === "routed") && !live && (
         <>
           <p className="hint" data-rdp-tools="ssh-available">
-            OpenSSH found on {profile.host}. The tools sign in over SSH as{" "}
+            {ssh === "routed"
+              ? "Connect through the saved route to check SSH access."
+              : `Port 22 is open on ${profile.host}.`}{" "}
+            The tools sign in over SSH as{" "}
             {profile.username || "the remote desktop account"}{" "}
             {profile.rdp?.tools_sign_in === "Agent"
               ? "with a key from the Windows SSH agent."

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  Bell,
   ChartNoAxesCombined,
   Highlighter,
   Info,
@@ -19,6 +20,7 @@ import { SettingsTabs } from "./SettingsTabs";
 const icons = {
   appearance: Palette,
   general: SlidersHorizontal,
+  notifications: Bell,
   highlighting: Highlighter,
   statistics: ChartNoAxesCombined,
   commands: SquareTerminal,

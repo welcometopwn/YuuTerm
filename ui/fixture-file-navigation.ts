@@ -11,6 +11,67 @@ export async function checkFileNavigation(
     () => path() === "/fixture",
     "Real loopback SFTP initial directory is visible",
   );
+  const follow = document.querySelector<HTMLButtonElement>(
+    '[aria-label="Follow shell directory"]',
+  )!;
+  const marker = (id: number, dir: string) =>
+    invoke("session_input", {
+      id,
+      bytes: Array.from(
+        new TextEncoder().encode("\x1b]7;file://fixture" + dir + "\x07"),
+      ),
+    });
+  if (follow.getAttribute("aria-pressed") !== "false")
+    throw Error("Follow must start off");
+  const prompt = (line: string) =>
+    invoke("session_input", {
+      id: ids[0],
+      bytes: Array.from(new TextEncoder().encode("\r\n" + line)),
+    });
+  await prompt("\x1b[32muser@fixture\x1b[0m:\x1b[34m~/logs\x1b[0m$ ");
+  follow.click();
+  await until(
+    () => path() === "/fixture/logs",
+    "Plain colored Bash prompt resolves relative to SFTP home without markers",
+  );
+  await prompt("user@fixture:/fixture/logs/one$ ");
+  await until(
+    () => path() === "/fixture/logs/one",
+    "An absolute prompt moves the SFTP browser",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await invoke("capture_still", { name: "shell-prompt" });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await prompt("user@fixture:~$ ");
+  await until(
+    () => path() === "/fixture",
+    "The home prompt returns to the SFTP login directory",
+  );
+  await marker(ids[0], "/fixture/logs");
+  await prompt("user@fixture:/fixture$ ");
+  await until(
+    () => path() === "/fixture/logs",
+    "Shell directory marker opens a real SFTP directory",
+  );
+  await marker(ids[1], "/fixture");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  if (path() !== "/fixture/logs")
+    throw Error("Another session changed the SFTP directory");
+  await invoke("capture_still", { name: "shell-follow" });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await marker(ids[0], "/fixture");
+  await until(
+    () => path() === "/fixture",
+    "SFTP follows the next shell directory on the same connection",
+  );
+  follow.click();
+  await marker(ids[0], "/fixture/logs");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  if (path() !== "/fixture")
+    throw Error("Disabled follow changed the SFTP directory");
+  checks.push(
+    "Other terminals and disabled follow leave the directory unchanged",
+  );
   await invoke("session_browse", { id: ids[0], path: "/fixture/logs/one" });
   await until(
     () => path() === "/fixture/logs/one",

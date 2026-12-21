@@ -11,3 +11,11 @@ export const moveTab = (order: number[], id: number, slot: number) => {
   next.splice(to, 0, id);
   return next;
 };
+
+export function pinnedFirst(order: number[], pinned: ReadonlySet<number>) {
+  if (!pinned.size) return order;
+  return [
+    ...order.filter((id) => pinned.has(id)),
+    ...order.filter((id) => !pinned.has(id)),
+  ];
+}

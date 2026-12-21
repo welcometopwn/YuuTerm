@@ -131,6 +131,16 @@ export function targetSignature(
     profile.protocol === "Local" ? (profile.local?.shell ?? "PowerShell") : "",
     ssh ? [...sshIdentity(profile.ssh), profile.ssh.config_host] : [],
     ssh ? profile.ssh.config_file : "",
+    ...(profile.proxy
+      ? [
+          [
+            profile.proxy.kind,
+            endpoint(profile.proxy.host),
+            profile.proxy.port,
+            profile.proxy.authenticate,
+          ],
+        ]
+      : []),
     route,
   ]);
   return fnv(text, 2166136261) + fnv(text, 0x9e3779b9);

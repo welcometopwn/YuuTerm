@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Ellipsis } from "lucide-react";
 import { ContextMenu, type MenuState } from "./ContextMenu";
+import { radioNavigation } from "./radio-navigation";
 import { Modal } from "./Modal";
 import { importGatewayNote } from "./gateways";
 import { protocolLabel, type Preferences, type Profile } from "./types";
@@ -13,14 +14,10 @@ type Preview = {
   skipped: { line: number; reason: string }[];
   duplicates: number;
   passwords?: number;
+  has_settings?: boolean;
 };
-type Mode = "export" | "import" | "backup-export";
+type Mode = "export" | "import";
 const encrypted = "YuuTerm encrypted";
-const titles: Record<Mode, string> = {
-  export: "Export sessions",
-  import: "Import sessions",
-  "backup-export": "Export encrypted backup",
-};
 export function sshAuthLabel(auth: Profile["ssh"]["auth"]) {
   return auth === "WindowsAgent"
     ? "Windows SSH agent"
@@ -42,8 +39,10 @@ export function SessionTransfer({
 }) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [mode, setMode] = useState<Mode | null>(null);
+  const [full, setFull] = useState(true);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [saved, setSaved] = useState<number | null>(null);
+  const [restoreSettings, setRestoreSettings] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
@@ -75,16 +74,18 @@ export function SessionTransfer({
     setConfirmed(false);
     setMode(null);
   };
-  const review = (command: string) =>
+  const review = () =>
     void run(async () => {
-      const incoming = await invoke<Preview | null>(command);
+      const incoming = await invoke<Preview | null>("profiles_import_preview");
       if (incoming) {
+        setRestoreSettings(false);
         setPreview(incoming);
         setConfirmed(false);
         setMode("import");
       }
     });
   const backup = preview?.format === encrypted;
+  const settingsOnly = backup && !preview.profiles.length;
   const passwords = preview?.passwords ?? 0;
   return (
     <>
@@ -101,26 +102,16 @@ export function SessionTransfer({
             y: r.bottom,
             actions: [
               {
-                label: "Import sessions",
+                label: "Import…",
                 disabled: !enabled,
-                run: () => review("profiles_import_preview"),
+                run: review,
               },
               {
-                label: "Export sessions",
-                disabled: count === 0,
-                run: () => setMode("export"),
-              },
-              {
-                label: "Import encrypted backup",
-                disabled: !enabled,
-                run: () => review("profiles_backup_preview"),
-              },
-              {
-                label: "Export encrypted backup",
-                disabled: count === 0,
+                label: "Export…",
                 run: () => {
                   setSaved(null);
-                  setMode("backup-export");
+                  setFull(true);
+                  setMode("export");
                 },
               },
             ],
@@ -133,24 +124,52 @@ export function SessionTransfer({
       {mode && (
         <Modal
           title={
-            mode === "import" && backup
-              ? "Import encrypted backup"
-              : titles[mode]
+            mode === "export"
+              ? "Export"
+              : backup
+                ? "Import backup"
+                : "Import sessions"
           }
           onClose={busy ? undefined : close}
         >
-          {mode === "backup-export" ? (
+          {mode === "export" && saved === null && (
+            <div
+              className="ssh-actions"
+              role="radiogroup"
+              aria-label="Export content"
+              onKeyDown={radioNavigation}
+            >
+              {[
+                [true, "Full backup"],
+                [false, "Sessions only"],
+              ].map(([value, label]) => (
+                <button
+                  key={String(value)}
+                  role="radio"
+                  tabIndex={full === value ? 0 : -1}
+                  aria-checked={full === value}
+                  className={full === value ? "active" : ""}
+                  disabled={busy || (!value && count === 0)}
+                  onClick={() => setFull(value as boolean)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {mode === "export" && full ? (
             saved === null ? (
               <>
                 <p>
-                  Export {plural(count, "saved session")} with their saved SSH,
-                  RDP, VNC and SSH gateway passwords to an encrypted backup
-                  file.
+                  Back up your settings, SSH and RDP command layouts, and{" "}
+                  {plural(count, "saved session")} with saved passwords. Custom
+                  commands may contain private information.
                 </p>
                 <p>
-                  Choose a file, then use the Windows password field. Create a
-                  new passphrase of at least 12 characters and enter it twice.
-                  The user name field is ignored.
+                  Passwords make the file sensitive, so it is encrypted with a
+                  passphrase. Choose a file, then use the Windows password
+                  field. Create a new passphrase of at least 12 characters and
+                  enter it twice. The user name field is ignored.
                 </p>
                 <p>
                   Private keys, SSH key passphrases and trusted host keys are
@@ -159,25 +178,35 @@ export function SessionTransfer({
                 </p>
               </>
             ) : (
-              <p aria-label="Encrypted backup result">
-                Encrypted backup saved with {plural(saved, "password")}.
+              <p aria-label="Backup result">
+                Backup saved with {plural(saved, "password")}.
               </p>
             )
           ) : mode === "export" ? (
             <>
-              <p>Export {count} saved sessions to a JSON file.</p>
+              <p>
+                Export {plural(count, "saved session")} to a readable JSON file
+                for sharing or editing.
+              </p>
               <p>
                 Includes server addresses, usernames, terminal settings and
                 local key/config paths. Keep the file private. Passwords,
-                private-key contents and trusted host keys are excluded.
+                settings, private-key contents and trusted host keys are
+                excluded.
               </p>
             </>
           ) : (
             <>
-              {backup ? (
+              {settingsOnly ? (
+                <p>
+                  This backup contains only settings and custom commands.
+                  Existing sessions and passwords stay unchanged. This preview
+                  expires after five minutes.
+                </p>
+              ) : backup ? (
                 <>
                   <p>
-                    Add {preview?.profiles.length} sessions as new copies. Name
+                    Add {preview.profiles.length} sessions as new copies. Name
                     conflicts are renamed. Existing sessions and passwords stay
                     unchanged. Nothing connects automatically. This preview
                     expires after five minutes.
@@ -200,11 +229,13 @@ export function SessionTransfer({
                   {preview.duplicates} duplicate sessions skipped.
                 </p>
               )}
-              <p>
-                Imported sessions have automatic logging turned off. Local
-                key/config paths may need updating on this computer. Host keys
-                must be verified when connecting.
-              </p>
+              {!settingsOnly && (
+                <p>
+                  Imported sessions have automatic logging turned off. Local
+                  key/config paths may need updating on this computer. Host keys
+                  must be verified when connecting.
+                </p>
+              )}
               {preview?.format === "MobaXterm" && (
                 <p>
                   MobaXterm metadata only. Nested folders become groups joined
@@ -215,6 +246,7 @@ export function SessionTransfer({
                 </p>
               )}
               <div
+                hidden={settingsOnly}
                 className="session-import-list"
                 aria-label="Sessions to import"
               >
@@ -264,7 +296,7 @@ export function SessionTransfer({
                   </section>
                 )}
               </div>
-              {backup && (
+              {backup && !!preview?.profiles.length && (
                 <label className="check-label">
                   <input
                     type="checkbox"
@@ -275,21 +307,34 @@ export function SessionTransfer({
                   {plural(passwords, "saved password")}
                 </label>
               )}
+              {backup && preview?.has_settings && (
+                <label className="check-label">
+                  <input
+                    type="checkbox"
+                    checked={restoreSettings}
+                    onChange={(e) => setRestoreSettings(e.target.checked)}
+                  />
+                  Replace local settings and all SSH and RDP commands with the
+                  backup versions
+                </label>
+              )}
             </>
           )}
           {problem && <p role="alert">{problem}</p>}
           <div className="dialog-actions">
-            {!(mode === "backup-export" && saved !== null) && (
+            {!(mode === "export" && full && saved !== null) && (
               <button
                 className="primary"
                 disabled={
                   busy ||
                   (mode === "import" &&
-                    (!preview?.profiles.length || (backup && !confirmed)))
+                    (preview?.profiles.length
+                      ? backup && !confirmed
+                      : !(backup && preview?.has_settings && restoreSettings)))
                 }
                 onClick={() =>
                   void run(async () => {
-                    if (mode === "backup-export") {
+                    if (mode === "export" && full) {
                       const result = await invoke<{ passwords: number } | null>(
                         "profiles_backup_export",
                       );
@@ -301,6 +346,7 @@ export function SessionTransfer({
                       onImported(
                         await invoke<Preferences>("profiles_import_apply", {
                           token: preview.token,
+                          restoreSettings: backup && restoreSettings,
                         }),
                       );
                       setPreview(null);
@@ -312,7 +358,7 @@ export function SessionTransfer({
               >
                 {busy
                   ? "Working…"
-                  : mode === "backup-export"
+                  : mode === "export" && full
                     ? "Choose file and passphrase"
                     : mode === "export"
                       ? "Export file"
@@ -322,7 +368,7 @@ export function SessionTransfer({
               </button>
             )}
             <button disabled={busy} onClick={close}>
-              {mode === "backup-export" && saved !== null ? "Close" : "Cancel"}
+              {mode === "export" && full && saved !== null ? "Close" : "Cancel"}
             </button>
           </div>
         </Modal>

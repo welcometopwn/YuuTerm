@@ -101,6 +101,7 @@ impl russh_sftp::server::Handler for SftpFixture {
     async fn realpath(&mut self, id: u32, path: String) -> Result<Name, StatusCode> {
         let mut path = match path.as_str() {
             "." | "/fixture/logs/.." => "/fixture".to_owned(),
+            relative if relative.starts_with("./") => format!("/fixture/{}", &relative[2..]),
             _ => path,
         };
         while let Some(parent) = path.strip_suffix("/..") {

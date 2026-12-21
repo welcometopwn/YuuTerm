@@ -9,6 +9,7 @@ use tauri::{State, WebviewWindow};
 use tokio_util::sync::CancellationToken;
 use yuuterm_ssh::files::{FileAction, FileClient, FileResult, validate_name};
 pub(crate) mod recovery;
+pub(crate) mod transfers;
 
 pub(super) struct Edit {
     origin: Origin,
@@ -258,8 +259,12 @@ pub(super) enum Action {
         recursive: bool,
     },
 }
+pub(super) struct ActiveFile {
+    key: Option<u64>,
+    cancel: CancellationToken,
+}
 struct Lease {
-    busy: Arc<Mutex<Option<CancellationToken>>>,
+    busy: Arc<Mutex<Option<ActiveFile>>>,
     cancel: CancellationToken,
 }
 impl Drop for Lease {
@@ -270,6 +275,9 @@ impl Drop for Lease {
     }
 }
 fn begin(state: &Backend, id: u64) -> Result<(FileClient, Lease), String> {
+    begin_job(state, id, None)
+}
+fn begin_job(state: &Backend, id: u64, key: Option<u64>) -> Result<(FileClient, Lease), String> {
     let sessions = lock(&state.sessions)?;
     let session = sessions
         .get(&id)
@@ -282,7 +290,10 @@ fn begin(state: &Backend, id: u64) -> Result<(FileClient, Lease), String> {
         return Err("A file operation is already running for this connection".into());
     }
     let cancel = CancellationToken::new();
-    *busy = Some(cancel.clone());
+    *busy = Some(ActiveFile {
+        key,
+        cancel: cancel.clone(),
+    });
     Ok((
         session.live.files(),
         Lease {
@@ -293,6 +304,7 @@ fn begin(state: &Backend, id: u64) -> Result<(FileClient, Lease), String> {
 }
 #[tauri::command]
 pub(super) fn file_cancel(
+    key: Option<u64>,
     window: WebviewWindow,
     state: State<Backend>,
     id: u64,
@@ -302,8 +314,8 @@ pub(super) fn file_cancel(
     let session = sessions
         .get(&id)
         .ok_or("Original connection no longer exists")?;
-    if let Some(cancel) = lock(&session.file_busy)?.as_ref() {
-        cancel.cancel();
+    if let Some(active) = lock(&session.file_busy)?.as_ref().filter(|a| a.key == key) {
+        active.cancel.cancel();
     }
     Ok(())
 }
@@ -350,13 +362,6 @@ pub(super) async fn file_action(
         },
     };
     client.execute(action, lease.cancel.clone()).await
-}
-#[derive(Serialize)]
-pub(super) struct TransferResult {
-    cancelled: bool,
-    bytes: u64,
-    local: Option<String>,
-    remote: String,
 }
 #[derive(Serialize)]
 pub(super) struct BatchResult {
@@ -452,69 +457,6 @@ pub(super) async fn files_download(
     }
     Ok(result)
 }
-#[tauri::command]
-pub(super) async fn file_transfer(
-    window: WebviewWindow,
-    state: State<'_, Backend>,
-    id: u64,
-    path: String,
-    upload: bool,
-) -> Result<TransferResult, String> {
-    main_only(&window)?;
-    let (client, lease) = begin(&state, id)?;
-    let dialog = rfd::AsyncFileDialog::new().set_parent(&window);
-    let picked = if upload {
-        dialog
-            .set_title("Upload a file — existing remote names are never overwritten")
-            .pick_file()
-            .await
-    } else {
-        dialog
-            .set_title("Download remote file")
-            .set_file_name(safe_name(&path))
-            .save_file()
-            .await
-    };
-    let Some(picked) = picked else {
-        return Ok(TransferResult {
-            cancelled: true,
-            bytes: 0,
-            local: None,
-            remote: path,
-        });
-    };
-    let local = picked.path().to_owned();
-    let remote = if upload {
-        let name = local
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or("Filename is not Unicode")?;
-        validate_name(name).map_err(|e| e.to_string())?;
-        format!("{}/{}", path.trim_end_matches('/'), name)
-    } else {
-        path
-    };
-    let action = if upload {
-        FileAction::Upload {
-            path: remote.clone(),
-            local: local.clone(),
-        }
-    } else {
-        FileAction::Download {
-            path: remote.clone(),
-            local: local.clone(),
-            edit: false,
-        }
-    };
-    let result = client.execute(action, lease.cancel.clone()).await?;
-    Ok(TransferResult {
-        cancelled: false,
-        bytes: result.bytes,
-        local: Some(local.to_string_lossy().into()),
-        remote,
-    })
-}
-
 /// Local files dropped on the window. Paths come only from the native drop
 /// event; the WebView receives a short-lived token and the drop position, never
 /// a way to name arbitrary local paths.
@@ -538,79 +480,6 @@ pub(super) fn record_drop(paths: Vec<PathBuf>) -> Option<u64> {
         paths,
     });
     Some(token)
-}
-
-#[derive(Serialize)]
-pub(super) struct DropResult {
-    uploaded: usize,
-    bytes: u64,
-    skipped: Vec<String>,
-}
-
-/// Uploads the files of one native drop into the remote directory `path`.
-/// The token is single-use and expires after 30 s. Directories and names the
-/// remote side cannot take are skipped and reported; existing remote names
-/// are never overwritten (same rule as the upload picker).
-#[tauri::command]
-pub(super) async fn file_upload_dropped(
-    window: WebviewWindow,
-    state: State<'_, Backend>,
-    id: u64,
-    path: String,
-    token: u64,
-) -> Result<DropResult, String> {
-    main_only(&window)?;
-    let paths = {
-        let mut dropped = lock(&DROPPED)?;
-        match dropped.take() {
-            Some(d) if d.token == token && d.at.elapsed() < std::time::Duration::from_secs(30) => {
-                d.paths
-            }
-            other => {
-                *dropped = other;
-                return Err("This drop expired; drop the files again".into());
-            }
-        }
-    };
-    let (client, lease) = begin(&state, id)?;
-    let mut result = DropResult {
-        uploaded: 0,
-        bytes: 0,
-        skipped: Vec::new(),
-    };
-    for local in paths {
-        let name = local
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_owned();
-        if !local.is_file() || name.is_empty() || validate_name(&name).is_err() {
-            result.skipped.push(if name.is_empty() {
-                local.to_string_lossy().into()
-            } else {
-                name
-            });
-            continue;
-        }
-        let remote = format!("{}/{}", path.trim_end_matches('/'), name);
-        match client
-            .execute(
-                FileAction::Upload {
-                    path: remote,
-                    local: local.clone(),
-                },
-                lease.cancel.clone(),
-            )
-            .await
-        {
-            Ok(done) => {
-                result.uploaded += 1;
-                result.bytes += done.bytes;
-            }
-            Err(_) => result.skipped.push(name),
-        }
-    }
-    Ok(result)
 }
 
 fn safe_name(path: &str) -> String {

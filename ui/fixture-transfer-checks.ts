@@ -17,6 +17,18 @@ export async function checkTransfer(
       )!
       .click();
     await until(() => !!button(text), `Session menu offers ${text}`);
+    const entries = Array.from(
+      document.querySelectorAll('[role="menu"] [role="menuitem"]'),
+      (b) => b.textContent?.trim(),
+    );
+    if (
+      entries.length !== 2 ||
+      !entries.includes("Import…") ||
+      !entries.includes("Export…")
+    )
+      throw Error(
+        "Session transfer menu must contain exactly Import and Export",
+      );
     button(text).click();
   };
   button("Sessions").click();
@@ -25,9 +37,28 @@ export async function checkTransfer(
     "Session transfer menu appears in the sidebar",
   );
   const before = (await invoke<Bootstrap>("bootstrap")).prefs;
-  await menu("Export sessions");
+  await menu("Export…");
   await until(
-    () => !!document.querySelector('dialog[aria-label="Export sessions"]'),
+    () =>
+      !!document.querySelector('dialog[aria-label="Export"]') &&
+      button("Full backup")?.getAttribute("aria-checked") === "true",
+    "Export opens one dialog with the full backup preselected",
+  );
+  button("Full backup").focus();
+  button("Full backup").dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+  );
+  await until(
+    () =>
+      document.activeElement === button("Sessions only") &&
+      button("Sessions only").tabIndex === 0,
+    "Arrow key selects and focuses the metadata-only export",
+  );
+  await until(
+    () =>
+      document
+        .querySelector('dialog[aria-label="Export"]')
+        ?.textContent?.includes("readable JSON file") === true,
     "Export explains private metadata before writing a file",
   );
   button("Cancel").click();
@@ -41,15 +72,12 @@ export async function checkTransfer(
   )
     throw new Error("Export cancel changed preferences");
   checks.push("Export cancel preserves all saved preferences");
-  await menu("Export encrypted backup");
+  await menu("Export…");
   await until(
-    () =>
-      !!document.querySelector('dialog[aria-label="Export encrypted backup"]'),
+    () => !!button("Choose file and passphrase"),
     "Encrypted backup export opens a review before any file or password prompt",
   );
-  const review = document.querySelector(
-    'dialog[aria-label="Export encrypted backup"]',
-  )!;
+  const review = document.querySelector('dialog[aria-label="Export"]')!;
   const text = review.textContent ?? "";
   if (
     !text.includes("at least 12 characters") ||
@@ -84,11 +112,11 @@ export async function checkTransfer(
   )
     throw new Error("Import preview mislabels SSH authentication");
   checks.push("Import preview labels SSH password authentication as Password");
-  await menu("Import encrypted backup");
+  await invoke("capture_backup_import");
+  await menu("Import…");
   await until(
-    () =>
-      !!document.querySelector('dialog[aria-label="Import encrypted backup"]'),
-    "Encrypted import opens a review for the synthetic backup",
+    () => !!document.querySelector('dialog[aria-label="Import backup"]'),
+    "The single import entry recognizes the synthetic backup",
   );
   const confirm = document.querySelector<HTMLInputElement>(
     'dialog input[type="checkbox"]',
@@ -105,6 +133,14 @@ export async function checkTransfer(
       before.profiles.length
   )
     throw new Error("Missing encrypted backup confirmation or counts");
+  const settings = document.querySelectorAll<HTMLInputElement>(
+    'dialog input[type="checkbox"]',
+  )[1];
+  if (!settings || settings.checked)
+    throw Error("Settings restore must be explicit");
+  settings.click();
+  if (!restore.disabled)
+    throw Error("Settings choice bypassed password confirmation");
   confirm.click();
   await until(
     () => !restore.disabled,
@@ -123,7 +159,9 @@ export async function checkTransfer(
   checks.push(
     "Cancelling a confirmed backup preview preserves all original sessions",
   );
-  await menu("Export sessions");
+  await menu("Export…");
+  await until(() => !!button("Sessions only"), "Export offers sessions only");
+  button("Sessions only").click();
   await until(() => !!button("Export file"), "Export confirmation is explicit");
   button("Export file").click();
   await until(
@@ -136,7 +174,7 @@ export async function checkTransfer(
   const moba = probe.format === "MobaXterm";
   const additions = moba ? 5 : 0;
   await invoke("profiles_import_cancel", { token: probe.token });
-  await menu("Import sessions");
+  await menu("Import…");
   await until(
     () =>
       document.querySelectorAll(".session-import-list details").length ===
@@ -181,7 +219,7 @@ export async function checkTransfer(
   )
     throw new Error("Import preview changed preferences");
   checks.push("Import review and close leave existing preferences unchanged");
-  await menu("Import sessions");
+  await menu("Import…");
   await until(
     () => !!document.querySelector('dialog[aria-label="Import sessions"]'),
     "Import review can be reopened",
@@ -267,7 +305,7 @@ export async function checkTransfer(
   )
     throw new Error("Cancelled preview was applied");
   checks.push("Cancelled review cannot be replayed and changes no bookmarks");
-  await menu("Import sessions");
+  await menu("Import…");
   await until(
     () =>
       document.querySelectorAll(".session-import-list details").length === 0 &&

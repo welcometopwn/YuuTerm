@@ -794,7 +794,19 @@ async fn sftp_file_actions_transfer_conflict_and_reconnect_boundaries() {
             .unwrap()
             .is_err()
     );
-    wait(&again, |s| s.files_status.contains("unavailable")).await;
+    let next = files
+        .execute(
+            A::Download {
+                path: renamed.clone(),
+                local: dir.path().join("after-cancel"),
+                edit: false,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(next.bytes > 0);
+    assert_eq!(again.snapshot().transfer.unwrap().bytes, next.bytes);
     assert!(again.snapshot().connected);
     again
         .send(Command::Input(b"after-file-cancel".to_vec()))

@@ -73,7 +73,7 @@ try {
                 if ($link.TargetPath -ne (Join-Path $folder 'app.exe') -or $link.Arguments -cnotmatch '^--workspace [0-9a-f-]{36}$') {
                     throw 'Unexpected workspace shortcut target or arguments'
                 }
-                $second = Start-Process $link.TargetPath -ArgumentList $link.Arguments -WindowStyle Hidden -PassThru
+                $second = Start-Process -FilePath $path -WindowStyle Hidden -PassThru
                 if (!$second.WaitForExit(10000) -or $second.ExitCode -ne 0) { throw 'Workspace activation failed' }
             }
         }
@@ -122,7 +122,7 @@ try {
         $env:YUUTERM_CAPTURE_SCOPE = 'workspaces-restart'
         $env:YUUTERM_CAPTURE = Join-Path $folder 'restart.png'
         $env:YUUTERM_CAPTURE_REPORT = Join-Path $folder 'restart.json'
-        $app = Start-Process $link.TargetPath -ArgumentList $link.Arguments -WindowStyle Hidden -PassThru
+        $app = Start-Process -FilePath $path -WindowStyle Hidden -PassThru
         if (!$app.WaitForExit(30000) -or $app.ExitCode -ne 0) { throw 'Cold workspace launch failed' }
         $restart = Get-Content $env:YUUTERM_CAPTURE_REPORT -Raw | ConvertFrom-Json
         if (!$restart.passed -or !(Test-Path $env:YUUTERM_CAPTURE)) { throw 'Cold workspace restore failed' }

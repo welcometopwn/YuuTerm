@@ -7,9 +7,10 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use yuuterm_core::{Gateway, Profile, Protocol, SshAuth, config::Preferences, session_transfer};
 use zeroize::Zeroizing;
 
-// v1: magic/version, random salt, random nonce, ciphertext and 16-byte tag.
+// v1 and v2: magic/version, random salt, random nonce, ciphertext and 16-byte tag.
 // The fixed format determines the KDF cost. Untrusted files cannot increase it.
-const MAGIC: &[u8; 8] = b"YUUTERM\x01";
+const LEGACY: &[u8; 8] = b"YUUTERM\x01";
+const MAGIC: &[u8; 8] = b"YUUTERM\x02";
 const HEADER: usize = MAGIC.len() + 16 + 12;
 const TAG: usize = 16;
 pub const MAX_FILE: usize = 20 * 1024 * 1024;
@@ -30,12 +31,19 @@ fn cipher(passphrase: &Secret, salt: &[u8]) -> Result<Aes256Gcm, String> {
     Ok(Aes256Gcm::new((&*key).into()))
 }
 
-fn seal(mut data: Zeroizing<Vec<u8>>, passphrase: &Secret) -> Result<Vec<u8>, String> {
+fn seal(data: Zeroizing<Vec<u8>>, passphrase: &Secret) -> Result<Vec<u8>, String> {
+    seal_version(data, passphrase, MAGIC)
+}
+fn seal_version(
+    mut data: Zeroizing<Vec<u8>>,
+    passphrase: &Secret,
+    magic: &[u8; 8],
+) -> Result<Vec<u8>, String> {
     if data.len() > MAX_FILE - HEADER - TAG {
         return Err("Backup exceeds 20 MiB".into());
     }
     let mut header = [0u8; HEADER];
-    header[..8].copy_from_slice(MAGIC);
+    header[..8].copy_from_slice(magic);
     getrandom::fill(&mut header[8..]).map_err(|_| "Cannot generate backup randomness")?;
     let nonce: &[u8; 12] = header[24..].try_into().unwrap();
     cipher(passphrase, &header[8..24])?
@@ -44,14 +52,24 @@ fn seal(mut data: Zeroizing<Vec<u8>>, passphrase: &Secret) -> Result<Vec<u8>, St
     Ok([header.as_slice(), data.as_slice()].concat())
 }
 
+pub fn has_header(bytes: &[u8]) -> bool {
+    bytes.starts_with(MAGIC) || bytes.starts_with(LEGACY)
+}
+
 pub fn check_file(bytes: &[u8]) -> Result<(), String> {
-    if !(HEADER + TAG..=MAX_FILE).contains(&bytes.len()) || !bytes.starts_with(MAGIC) {
+    if !(HEADER + TAG..=MAX_FILE).contains(&bytes.len()) || !has_header(bytes) {
         return Err(INVALID.into());
     }
     Ok(())
 }
 
-pub fn open(bytes: &[u8], passphrase: &Secret) -> Result<(Vec<Profile>, Passwords), String> {
+pub struct Contents {
+    pub profiles: Vec<Profile>,
+    pub passwords: Passwords,
+    pub settings: Option<Preferences>,
+}
+
+pub fn open(bytes: &[u8], passphrase: &Secret) -> Result<Contents, String> {
     check_file(bytes)?;
     let (header, payload) = bytes.split_at(HEADER);
     let nonce: &[u8; 12] = header[24..].try_into().unwrap();
@@ -59,7 +77,7 @@ pub fn open(bytes: &[u8], passphrase: &Secret) -> Result<(Vec<Profile>, Password
     cipher(passphrase, &header[8..24])?
         .decrypt_in_place(nonce.into(), header, &mut *data)
         .map_err(|_| AUTH_FAILED)?;
-    decode(&data)
+    decode_version(&data, header.starts_with(MAGIC))
 }
 
 // Fixed order: one slot per session followed by its gateway slots. The normal
@@ -105,13 +123,26 @@ fn encode(
     prefs: &Preferences,
     load: impl Fn(&Profile) -> Result<Option<Login>, String>,
 ) -> Result<(Zeroizing<Vec<u8>>, usize), String> {
-    let metadata = session_transfer::export(prefs)?;
-    session_transfer::parse(&metadata)?;
+    let metadata = if prefs.profiles.iter().any(|p| !p.temporary) {
+        let bytes = session_transfer::export(prefs)?;
+        session_transfer::parse(&bytes)?;
+        bytes
+    } else {
+        Vec::new()
+    };
+    let mut settings = prefs.clone();
+    settings.profiles.clear();
+    settings.validate()?;
+    let settings = Zeroizing::new(serde_json::to_vec(&settings).map_err(|_| INVALID)?);
+    if settings.len() > session_transfer::MAX_BYTES {
+        return Err("Backup settings exceed 1 MiB".into());
+    }
     // Reserve before writing secrets so growing the buffer leaves no old copy.
     let slots: usize = prefs.profiles.iter().map(|p| 1 + p.gateways.len()).sum();
     let mut data = Zeroizing::new(Vec::with_capacity(
-        4 + metadata.len() + slots * (2560 + 256 + 8) + TAG,
+        8 + settings.len() + metadata.len() + slots * (2560 + 256 + 8) + TAG,
     ));
+    field(&mut data, &settings);
     field(&mut data, &metadata);
     let mut count = 0;
     let mut write = |profile: Option<&Profile>| -> Result<(), String> {
@@ -172,7 +203,7 @@ pub fn export(prefs: &Preferences, passphrase: &Secret) -> Result<(Vec<u8>, usiz
 }
 
 #[cfg(feature = "capture")]
-pub fn preview_fixture(mut prefs: Preferences) -> Result<(Vec<Profile>, Passwords), String> {
+pub fn preview_fixture(mut prefs: Preferences) -> Result<Contents, String> {
     let first = prefs.profiles.first_mut().ok_or(INVALID)?;
     first.ssh.auth = SshAuth::Password;
     first.credential_id = StorageIdentity::fresh()?.as_local_metadata().into();
@@ -182,7 +213,7 @@ pub fn preview_fixture(mut prefs: Preferences) -> Result<(Vec<Profile>, Password
             Secret::new(b"fixture".to_vec())?,
         )))
     })?;
-    decode(&data)
+    decode_version(&data, true)
 }
 
 fn read_field<'a>(input: &mut &'a [u8], max: usize) -> Result<&'a [u8], String> {
@@ -196,9 +227,25 @@ fn read_field<'a>(input: &mut &'a [u8], max: usize) -> Result<&'a [u8], String> 
     Ok(bytes)
 }
 
-fn decode(mut data: &[u8]) -> Result<(Vec<Profile>, Passwords), String> {
-    let profiles = session_transfer::parse(read_field(&mut data, session_transfer::MAX_BYTES)?)
-        .map_err(|_| INVALID)?;
+fn decode_version(mut data: &[u8], v2: bool) -> Result<Contents, String> {
+    let settings = if v2 {
+        let prefs: Preferences =
+            serde_json::from_slice(read_field(&mut data, session_transfer::MAX_BYTES)?)
+                .map_err(|_| INVALID)?;
+        if !prefs.profiles.is_empty() {
+            return Err(INVALID.into());
+        }
+        prefs.validate().map_err(|_| INVALID)?;
+        Some(prefs)
+    } else {
+        None
+    };
+    let metadata = read_field(&mut data, session_transfer::MAX_BYTES)?;
+    let profiles = if v2 && metadata.is_empty() {
+        Vec::new()
+    } else {
+        session_transfer::parse(metadata).map_err(|_| INVALID)?
+    };
     let mut entries = Vec::new();
     for (profile, p) in profiles.iter().enumerate() {
         if p.temporary {
@@ -230,7 +277,11 @@ fn decode(mut data: &[u8]) -> Result<(Vec<Profile>, Passwords), String> {
     if !data.is_empty() {
         return Err(INVALID.into());
     }
-    Ok((profiles, Passwords(entries)))
+    Ok(Contents {
+        profiles,
+        passwords: Passwords(entries),
+        settings,
+    })
 }
 
 pub fn restore(
@@ -256,7 +307,11 @@ fn restore_with(
     forget: impl Fn(&Target) -> Result<(), String>,
     save: impl FnOnce(&Preferences) -> Result<(), String>,
 ) -> Result<Preferences, String> {
-    let mut candidate = session_transfer::restore_copies(current, incoming)?;
+    let mut candidate = if incoming.is_empty() {
+        current.clone()
+    } else {
+        session_transfer::restore_copies(current, incoming)?
+    };
     let added = &mut candidate.profiles[current.profiles.len()..];
     let mut writes = Vec::with_capacity(passwords.len());
     for entry in &passwords.0 {
@@ -313,6 +368,10 @@ fn restore_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn decode(data: &[u8]) -> Result<(Vec<Profile>, Passwords), String> {
+        let c = decode_version(data, true)?;
+        Ok((c.profiles, c.passwords))
+    }
     use std::cell::Cell;
     use yuuterm_core::ManualGateway;
 
@@ -432,7 +491,12 @@ mod tests {
         ] {
             assert!(!bytes.windows(marker.len()).any(|w| w == marker.as_bytes()));
         }
-        let (profiles, passwords) = open(&bytes, &pass).unwrap();
+        let Contents {
+            profiles,
+            passwords,
+            settings,
+        } = open(&bytes, &pass).unwrap();
+        assert_eq!(settings.unwrap().font_size, prefs.font_size);
         assert_eq!(profiles.len(), 4);
         assert_eq!(passwords.len(), count);
         assert!(passwords.0[1].password.expose_for_authentication() == "synthetic-密碼-🔐");
@@ -444,7 +508,7 @@ mod tests {
         assert!(matches!(open(&bytes,&secret("different phrase")),Err(e) if e==AUTH_FAILED));
         bytes[HEADER] ^= 1;
         assert!(matches!(open(&bytes,&pass),Err(e) if e==AUTH_FAILED));
-        bytes[7] = 2;
+        bytes[7] = 3;
         assert!(check_file(&bytes).is_err());
     }
     #[test]
@@ -557,7 +621,11 @@ mod tests {
         assert_eq!(error.err().as_deref(), Some("fixture cleanup"));
         let (bytes, count) = output.unwrap();
         assert_eq!(count, passwords.len());
-        let (copies, restored) = open(&bytes, &pass).unwrap();
+        let Contents {
+            profiles: copies,
+            passwords: restored,
+            ..
+        } = open(&bytes, &pass).unwrap();
         assert_eq!(copies.len(), profiles.len());
         assert_eq!(restored.len(), count);
         for (original, copy) in passwords.0.iter().zip(restored.0) {
@@ -586,6 +654,53 @@ mod tests {
         field(&mut forged, &session_transfer::export(&prefs).unwrap());
         field(&mut forged, b"fixture");
         field(&mut forged, b"demo");
-        assert!(decode(&forged).is_err());
+        assert!(decode_version(&forged, false).is_err());
+
+        let mut invalid = Vec::new();
+        field(&mut invalid, &serde_json::to_vec(&fixture()).unwrap());
+        field(&mut invalid, &[]);
+        assert!(decode_version(&invalid, true).is_err());
+    }
+
+    #[test]
+    fn encrypted_settings_and_both_command_lists_roundtrip_without_sessions() {
+        use yuuterm_core::config::{CommandCategory, CommandItem, CommandMode};
+        let mut prefs = Preferences::fresh();
+        prefs.scrollback_lines = 100_000;
+        prefs.behavior.command_notice_secs = 15;
+        prefs.ssh_commands = vec![CommandCategory {
+            name: "Tools".into(),
+            hidden: false,
+            items: vec![CommandItem::Custom {
+                label: "Check".into(),
+                command: "echo synthetic-check".into(),
+                mode: CommandMode::Confirm,
+            }],
+        }];
+        prefs.rdp_commands = prefs.ssh_commands.clone();
+        let pass = secret("fictional backup phrase");
+        let (bytes, n) = export(&prefs, &pass).unwrap();
+        assert_eq!(n, 0);
+        assert!(!bytes.windows(15).any(|s| s == b"synthetic-check"));
+        let c = open(&bytes, &pass).unwrap();
+        assert!(c.profiles.is_empty());
+        let settings = c.settings.unwrap();
+        assert!(settings.profiles.is_empty());
+        assert_eq!(settings.ssh_commands, prefs.ssh_commands);
+        assert_eq!(settings.rdp_commands, prefs.rdp_commands);
+        assert_eq!(settings.behavior, prefs.behavior);
+        assert_eq!(settings.scrollback_lines, 100_000);
+    }
+    #[test]
+    fn old_encrypted_backups_do_not_replace_settings() {
+        let (data, n) = encode(&fixture(), login).unwrap();
+        let mut payload = &data[..];
+        read_field(&mut payload, session_transfer::MAX_BYTES).unwrap();
+        let pass = secret("fictional backup phrase");
+        let bytes = seal_version(Zeroizing::new(payload.to_vec()), &pass, LEGACY).unwrap();
+        let restored = open(&bytes, &pass).unwrap();
+        assert!(restored.settings.is_none());
+        assert_eq!(restored.passwords.len(), n);
+        assert_eq!(restored.profiles.len(), 4);
     }
 }

@@ -38,6 +38,12 @@ type Attach = {
 export function Popout() {
   const [attach, setAttach] = useState<Attach | null>(null);
   const [meta, setMeta] = useState<Meta | undefined>();
+  const [completion, setCompletion] = useState("");
+  useEffect(() => {
+    if (!completion) return;
+    const timeout = setTimeout(() => setCompletion(""), 8000);
+    return () => clearTimeout(timeout);
+  }, [completion]);
   const [problem, setProblem] = useState("");
   const [paste, setPaste] = useState<{ text: string; send: () => void } | null>(
     null,
@@ -96,6 +102,7 @@ export function Popout() {
         <span className={`dot ${meta?.connected ? "connected" : ""}`} />
         <span className="popout-status">
           {problem ||
+            completion ||
             (meta?.finished
               ? "Connection closed"
               : meta?.connected
@@ -124,6 +131,19 @@ export function Popout() {
         onMeta={(_, m) => setMeta(m)}
         onLogging={() => {}}
         onError={setProblem}
+        onCompletion={setCompletion}
+        onAttention={(attention) => {
+          if (!returning.current)
+            void invoke("popout_report", { report: { attention } }).catch((e) =>
+              setProblem(String(e)),
+            );
+        }}
+        onDirectory={(_, path, marker) => {
+          if (!returning.current)
+            void invoke("popout_report", {
+              report: { directory: { path, marker } },
+            }).catch((e) => setProblem(String(e)));
+        }}
         onPaste={(_, text, send) => setPaste({ text, send })}
         onFocus={() => {}}
         fixture={attach.fixture}

@@ -23,8 +23,8 @@ export async function checkBookmarkGroups(
         '[aria-label="Session import and export"]',
       )!
       .click();
-    await until(() => !!button("Import sessions"), "Import menu opens");
-    button("Import sessions").click();
+    await until(() => !!button("Import…"), "Import menu opens");
+    button("Import…").click();
     await until(
       () =>
         document.querySelectorAll(".session-import-list details").length === 6,

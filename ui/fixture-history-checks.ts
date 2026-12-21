@@ -42,7 +42,7 @@ export async function checkHistory(
   );
   const before = (await invoke<Bootstrap>("bootstrap")).prefs;
   await open();
-  change(10001);
+  change(100001);
   await until(
     () => button("Save settings").disabled,
     "Oversized history disables Save",
@@ -68,21 +68,92 @@ export async function checkHistory(
       `Save applies ${n} history lines to all existing terminal instances`,
     );
   };
-  await save(1000);
-  await invoke("session_input", {
-    id: ids[0],
-    bytes: Array.from(new TextEncoder().encode("history-line\r\n".repeat(800))),
-  });
+  await open();
+  document.getElementById("settings-tab-notifications")!.click();
+  const flash = document.querySelector<HTMLSelectElement>(
+    '[aria-label="Tab flashing"]',
+  )!;
+  if (flash.value !== "System") throw Error("Unexpected default tab flashing");
+  flash.value = "Always";
+  flash.dispatchEvent(new Event("change", { bubbles: true }));
+  const delay = document.querySelector<HTMLInputElement>(
+    '[aria-label="Command notification seconds"]',
+  )!;
+  Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value",
+  )!.set!.call(delay, "1");
+  delay.dispatchEvent(new Event("input", { bubbles: true }));
+  change(100000);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  button("Save settings").click();
   await until(
-    () => Number(host().dataset.historyLength) > 700,
-    "Actual SSH output retains more than the old 500-line limit",
+    () => limit(100000),
+    "All four sessions accept 100,000 history lines",
+  );
+  const echo = async (data: string) =>
+    invoke("session_input", {
+      id: ids[0],
+      bytes: Array.from(new TextEncoder().encode(data)),
+    });
+  if (
+    (await invoke<Bootstrap>("bootstrap")).prefs.behavior?.tab_flash !==
+    "Always"
+  )
+    throw Error("Tab flashing did not persist");
+  const owner = host().closest<HTMLElement>(".pane")!.dataset.profileId;
+  const tab = document.querySelector<HTMLElement>(
+    `.tab[data-tab-id="${owner}"]`,
+  )!;
+  document
+    .querySelector<HTMLButtonElement>(
+      `.tab:not([data-tab-id="${owner}"]) button`,
+    )!
+    .click();
+  await until(
+    () => !tab.classList.contains("active"),
+    "Command runs in a background tab",
+  );
+  await echo("\x1b]133;C\x07");
+  await new Promise((resolve) => setTimeout(resolve, 1550));
+  await echo("\x1b]133;D;0\x07");
+  await until(
+    () =>
+      !!document
+        .querySelector(".app-notice")
+        ?.textContent?.includes("Command finished"),
+    "Shell completion markers produce a timed notification",
+  );
+  await until(
+    () =>
+      tab.dataset.attention === "done" &&
+      getComputedStyle(tab.querySelector(".tab-attention")!, "::after")
+        .animationIterationCount === "4",
+    "Always flashes completed commands four times",
+  );
+  tab.querySelector("button")!.click();
+  await until(
+    () => !tab.dataset.attention,
+    "Selecting the terminal clears the completion mark",
+  );
+  document
+    .querySelector<HTMLButtonElement>('[aria-label="Dismiss notification"]')
+    ?.click();
+  for (let i = 0; i < 11; i++) {
+    await echo("test\r\n".repeat(1000));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  await until(
+    () => Number(host().dataset.historyLength) > 10500,
+    "Actual SSH output retains more than the old 10,000-line limit",
   );
   await open();
   change(0);
   await new Promise((resolve) => setTimeout(resolve, 60));
   button("Cancel").click();
   await until(
-    () => !field() && limit(1000) && Number(host().dataset.historyLength) > 700,
+    () =>
+      !field() && limit(100000) && Number(host().dataset.historyLength) > 10500,
     "Cancelling a reduction preserves the existing terminal history",
   );
   await save(500);
@@ -105,7 +176,7 @@ export async function checkHistory(
     fontFamily: before.font_family,
     highlighting: before.highlighting,
     statistics: before.statistics,
-    scrollbackLines: 10001,
+    scrollbackLines: 100001,
   };
   let rejected = false;
   try {

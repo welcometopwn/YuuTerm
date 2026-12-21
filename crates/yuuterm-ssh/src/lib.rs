@@ -103,6 +103,15 @@ pub struct Snapshot {
     pub files_status: String,
     pub sftp_waiting: bool,
     pub connection_lost: bool,
+    pub transfer: Option<TransferProgress>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct TransferProgress {
+    pub upload: bool,
+    pub bytes: u64,
+    /// `None` while a directory download has not been sized.
+    pub total: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -214,6 +223,28 @@ impl Default for SshOptions {
     }
 }
 
+pub struct ProxyCredentials {
+    pub username: Zeroizing<String>,
+    pub password: Zeroizing<String>,
+}
+
+#[derive(Default)]
+pub struct Route {
+    pub hops: Vec<Hop>,
+    pub proxy_credentials: Option<ProxyCredentials>,
+}
+
+impl From<Vec<Hop>> for Route {
+    fn from(hops: Vec<Hop>) -> Self {
+        Self {
+            hops,
+            ..Default::default()
+        }
+    }
+}
+
+mod proxy;
+
 pub struct Engine {
     runtime: Option<tokio::runtime::Runtime>,
     trust: Arc<Mutex<Result<trust::TrustStore, String>>>,
@@ -263,7 +294,13 @@ impl Engine {
         wake: Wake,
         password: Option<Zeroizing<String>>,
     ) -> anyhow::Result<LiveSession> {
-        self.connect_inner(profile, wake, None, None, (password, Vec::new(), None))
+        self.connect_inner(
+            profile,
+            wake,
+            None,
+            None,
+            (password, Route::default(), None),
+        )
     }
 
     /// Streaming equivalent of `connect_with_password`; existing callers remain unchanged.
@@ -280,24 +317,24 @@ impl Engine {
     pub fn connect_via(
         &self,
         profile: Profile,
-        hops: Vec<Hop>,
+        hops: impl Into<Route>,
         wake: Wake,
         password: Option<Zeroizing<String>>,
     ) -> anyhow::Result<LiveSession> {
-        self.connect_inner(profile, wake, None, None, (password, hops, None))
+        self.connect_inner(profile, wake, None, None, (password, hops.into(), None))
     }
 
     /// Streaming SSH session through `hops`, in connection order.
     pub fn connect_streaming_via(
         &self,
         profile: Profile,
-        hops: Vec<Hop>,
+        hops: impl Into<Route>,
         wake: Wake,
         password: Option<Zeroizing<String>>,
     ) -> anyhow::Result<(LiveSession, mpsc::Receiver<Vec<u8>>)> {
         let (tx, rx) = mpsc::channel(32);
         Ok((
-            self.connect_inner(profile, wake, Some(tx), None, (password, hops, None))?,
+            self.connect_inner(profile, wake, Some(tx), None, (password, hops.into(), None))?,
             rx,
         ))
     }
@@ -306,10 +343,14 @@ impl Engine {
     pub fn forward_via(
         &self,
         profile: Profile,
-        hops: Vec<Hop>,
+        hops: impl Into<Route>,
         wake: Wake,
     ) -> anyhow::Result<(LiveSession, std::net::SocketAddr)> {
-        anyhow::ensure!(!hops.is_empty(), "A forward requires an SSH gateway");
+        let route = hops.into();
+        anyhow::ensure!(
+            !route.hops.is_empty() || profile.proxy.is_some(),
+            "A forward requires a network route"
+        );
         anyhow::ensure!(
             matches!(
                 profile.protocol,
@@ -321,7 +362,7 @@ impl Engine {
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let session =
-            self.connect_inner(profile, wake, None, None, (None, hops, Some(listener)))?;
+            self.connect_inner(profile, wake, None, None, (None, route, Some(listener)))?;
         Ok((session, address))
     }
 
@@ -337,7 +378,7 @@ impl Engine {
             wake,
             None,
             Some(Arc::new(x11::Forward::new(local))),
-            (None, Vec::new(), None),
+            (None, Route::default(), None),
         )
     }
 
@@ -347,15 +388,26 @@ impl Engine {
         wake: Wake,
         output: Option<mpsc::Sender<Vec<u8>>>,
         x11: Option<Arc<x11::Forward>>,
-        (password, hops, listener): (
+        (password, route, listener): (
             Option<Zeroizing<String>>,
-            Vec<Hop>,
+            Route,
             Option<std::net::TcpListener>,
         ),
     ) -> anyhow::Result<LiveSession> {
         profile.validate().map_err(anyhow::Error::msg)?;
+        let hops = &route.hops;
         anyhow::ensure!(
-            hops.is_empty()
+            profile.proxy.as_ref().is_some_and(|p| p.authenticate)
+                == route.proxy_credentials.is_some(),
+            "Proxy sign-in required or unexpected"
+        );
+        anyhow::ensure!(
+            profile.gateways.len() <= hops.len(),
+            "Missing SSH gateway route"
+        );
+        let routed = !hops.is_empty() || profile.proxy.is_some();
+        anyhow::ensure!(
+            !routed
                 || matches!(profile.protocol, Protocol::Ssh | Protocol::Telnet)
                 || listener.is_some(),
             "This protocol requires the gateway forward API"
@@ -364,7 +416,7 @@ impl Engine {
             hops.len() <= yuuterm_core::MAX_GATEWAYS,
             "Use up to 4 SSH gateways"
         );
-        for hop in &hops {
+        for hop in hops {
             hop.gateway.validate().map_err(anyhow::Error::msg)?;
             anyhow::ensure!(
                 hop.password.as_ref().is_none_or(|p| p.len() <= 16 * 1024)
@@ -439,6 +491,7 @@ impl Engine {
             .into(),
             sftp_waiting: false,
             connection_lost: false,
+            transfer: None,
         });
         let cancel = CancellationToken::new();
         let (file_tx, file_rx) = mpsc::channel(4);
@@ -480,8 +533,8 @@ impl Engine {
                         }
                         if let Some(listener) = listener {
                             drop(file_rx); drop(file_tx);
-                            ssh::forward(profile, hops, handler, tokio::net::TcpListener::from_std(listener)?, &state_tx, wake.clone(), None).await
-                        } else if profile.protocol == Protocol::Telnet && !hops.is_empty() {
+                            ssh::forward(profile, route, handler, tokio::net::TcpListener::from_std(listener)?, &state_tx, wake.clone(), None).await
+                        } else if profile.protocol == Protocol::Telnet && routed {
                             drop(file_rx); drop(file_tx);
                             let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
                             let address = listener.local_addr()?;
@@ -489,10 +542,10 @@ impl Engine {
                             local.host = address.ip().to_string(); local.port = address.port();
                             let (ready, prepared) = oneshot::channel();
                             tokio::select! {
-                                r = ssh::forward(profile, hops, handler, listener, &state_tx, wake.clone(), Some(ready)) => r,
+                                r = ssh::forward(profile, route, handler, listener, &state_tx, wake.clone(), Some(ready)) => r,
                                 r = telnet::run(local, rx, &state_tx, wake.clone(), output, Some(prepared)) => r,
                             }
-                        } else if is_ssh { ssh::run((profile, password, hops), handler, rx, &state_tx, wake.clone(), output, (file_tx, file_rx)).await }
+                        } else if is_ssh { ssh::run((profile, password, route), handler, rx, &state_tx, wake.clone(), output, (file_tx, file_rx)).await }
                         else { drop(handler);drop(file_rx);drop(file_tx);
                             if is_local { local::run(profile,rx,state_tx.clone(),wake.clone(),output,cancel.clone()).await }
                             else if is_serial { serial::run(profile,rx,state_tx.clone(),wake.clone(),output,cancel.clone()).await }

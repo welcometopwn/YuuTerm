@@ -27,7 +27,7 @@ use windows::{
     },
     core::{GUID, HRESULT, IUnknown, Interface, Result, s, w},
 };
-use yuuterm_core::{Profile, RdpAudio, RdpKeyboard};
+use yuuterm_core::{Profile, RdpAudio};
 
 #[repr(transparent)]
 pub(crate) struct Variant(pub VARIANT);
@@ -922,7 +922,7 @@ pub(crate) fn open_via(
         return Err("Not an RDP bookmark".into());
     }
     profile.validate()?;
-    if !profile.gateways.is_empty() && forward.is_none() {
+    if profile.uses_route() && forward.is_none() {
         return Err("SSH gateway transport is required for this bookmark".into());
     }
     let parent = HWND(parent as *mut _);
@@ -968,8 +968,9 @@ pub(crate) fn open_via(
         };
         apply_policy(&control, &session.profile)?;
         fullscreen_policy(&control, &session.profile);
-        if session.profile.rdp.keyboard == RdpKeyboard::Remote {
-            crate::rdp_keys::register(hwnd);
+        let shortcuts = session.profile.rdp.remote_shortcuts();
+        if shortcuts != 0 {
+            crate::rdp_keys::register(hwnd, shortcuts, session.profile.rdp.local_task_view);
         }
         session.subscription = Some(
             crate::rdp_events::Subscription::attach(&control, false, parent.0 as isize)
@@ -1059,7 +1060,7 @@ fn connect(
         let session = sessions
             .get(&id)
             .ok_or("This RDP session no longer exists")?;
-        if !session.profile.gateways.is_empty() && session.forward.is_none() {
+        if session.profile.uses_route() && session.forward.is_none() {
             return Err("SSH gateway transport ended; reconnect opens a new one");
         }
         if session.started || session.cancelled {
@@ -1262,7 +1263,7 @@ fn status(id: u64, session: &mut Session) -> std::result::Result<Status, String>
             .unwrap_or_else(std::time::Instant::now);
     }
     if state == 1 {
-        if !fullscreen && session.profile.rdp.keyboard == RdpKeyboard::Remote {
+        if !fullscreen && session.profile.rdp.remote_shortcuts() != 0 {
             crate::rdp_keys::bind_input(session.hwnd, &mut session.input);
         }
         let since = *session

@@ -207,6 +207,7 @@ export async function checkDialogLayout(
   );
   for (const name of [
     "general",
+    "notifications",
     "highlighting",
     "statistics",
     "commands",
@@ -215,6 +216,8 @@ export async function checkDialogLayout(
     document.getElementById(`settings-tab-${name}`)!.click();
     await pause();
     const panel = document.getElementById(`settings-panel-${name}`)!;
+    if (name === "notifications" && keepOpen === "settings")
+      await still("notifications");
     if (!fits() || panel.scrollWidth > panel.clientWidth + 1)
       throw Error(`Settings ${name} scrolls horizontally`);
   }
@@ -308,6 +311,39 @@ export async function checkDialogLayout(
     document.getElementById(`session-tab-${name}`)!.click();
     await pause();
     const panel = document.getElementById("session-panel-" + name)!;
+    if (name === "gateway") {
+      const proxy = panel.querySelector<HTMLSelectElement>(
+        ".gateway-settings select",
+      )!;
+      const select = async (value: string) => {
+        proxy.value = value;
+        proxy.dispatchEvent(new Event("change", { bubbles: true }));
+        await pause();
+      };
+      await select("Socks5");
+      const port = () =>
+        panel.querySelector<HTMLInputElement>(".port-field input")?.value;
+      await until(() => port() === "1080", "SOCKS5 uses its default port");
+      input(
+        panel.querySelector<HTMLInputElement>(".gateway-settings input")!,
+        "proxy.example.org",
+      );
+      await pause();
+      await select("HttpConnect");
+      await until(
+        () =>
+          port() === "8080" &&
+          panel.querySelector(".gateway-path")?.textContent?.split(" → ")[1] ===
+            "proxy.example.org:8080",
+        "HTTP CONNECT keeps the host and updates the route",
+      );
+      await still("proxy-route");
+      await select("");
+      await until(
+        () => !panel.querySelector(".gateway-path"),
+        "Clearing the proxy restores a direct route",
+      );
+    }
     if (!fits() || panel.scrollWidth > panel.clientWidth + 1)
       throw Error(`Session ${name} scrolls horizontally`);
   }
@@ -413,6 +449,34 @@ export async function checkDialogLayout(
         "An RDP draft converted from SSH does not query the saved SSH profile for a certificate",
       );
       await still("session-rdp");
+      const exceptions =
+        connection.querySelector<HTMLDetailsElement>(".rdp-shortcuts")!;
+      exceptions.open = true;
+      const routes = exceptions.querySelectorAll("select");
+      routes[1].value = "Local";
+      routes[1].dispatchEvent(new Event("change", { bubbles: true }));
+      await until(
+        () =>
+          routes[1].value === "Local" &&
+          !exceptions.querySelector("button")!.disabled,
+        "An individual RDP shortcut can override the session setting",
+      );
+      const taskView = exceptions.querySelector<HTMLInputElement>("input")!;
+      taskView.click();
+      await until(
+        () => taskView.checked,
+        "Win+Tab can stay local while the Windows-key group remains remote",
+      );
+      taskView.scrollIntoView({ block: "nearest" });
+      await still("rdp-shortcuts");
+      exceptions.querySelector("button")!.click();
+      await until(
+        () =>
+          !taskView.checked &&
+          Array.from(routes).every((route) => !route.value),
+        "Reset restores inherited routing for all shortcuts",
+      );
+      exceptions.open = false;
     }
   }
   input(

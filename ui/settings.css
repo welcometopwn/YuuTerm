@@ -409,9 +409,12 @@ dialog.preferences .settings-panels > [role="tabpanel"]:not([hidden]) {
   margin: 12px 0 2px;
   color: var(--accent);
 }
+#settings-panel-general h3 {
+  margin-top: 8px;
+}
 #settings-panel-general .preference-row {
-  padding: 5px 0;
-  min-height: 39px;
+  padding: 3px 0;
+  min-height: 36px;
 }
 #settings-panel-general .preference-row small {
   margin-top: 1px;
@@ -747,4 +750,39 @@ dialog.session-editor #session-panel-connection:has(.remote-desktop) {
   .theme-colors code {
     font-size: 10px;
   }
+}
+.session-editor .tab-color-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+  font-size: 12px;
+}
+.session-editor .tab-swatches {
+  gap: 2px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.session-editor .tab-swatches button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 3px;
+  background: transparent;
+  border: 0;
+}
+.rdp-shortcuts {
+  margin: 0.6rem 0;
+}
+.session-editor .rdp-shortcuts label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 1rem;
+  margin-block: 0.35rem;
+}
+.session-editor .rdp-shortcuts input[type="checkbox"] {
+  justify-self: end;
 }

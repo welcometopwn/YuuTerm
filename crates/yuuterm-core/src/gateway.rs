@@ -5,6 +5,28 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_GATEWAYS: usize = 4;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProxyKind {
+    Socks5,
+    HttpConnect,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proxy {
+    pub kind: ProxyKind,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub authenticate: bool,
+}
+
+impl Profile {
+    pub fn uses_route(&self) -> bool {
+        self.proxy.is_some() || !self.gateways.is_empty()
+    }
+}
+
 /// One hop before the target, in connection order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
@@ -183,14 +205,26 @@ pub(crate) fn clear_gateway_credentials(profile: &mut Profile) {
 /// Count, protocol and self-reference rules. Whether a referenced bookmark
 /// exists and is SSH is checked against the saved list when connecting.
 pub(crate) fn validate_gateways(profile: &Profile) -> Result<(), &'static str> {
-    if profile.gateways.is_empty() {
+    if let Some(proxy) = &profile.proxy {
+        crate::validate_host(&proxy.host)?;
+        if proxy.port == 0
+            || (proxy.host.contains(':') && proxy.host.parse::<std::net::Ipv6Addr>().is_err())
+            || !proxy
+                .host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_:".contains(&c))
+        {
+            return Err("Enter a proxy hostname or IP address and a valid port.");
+        }
+    }
+    if !profile.uses_route() {
         return Ok(());
     }
     if !matches!(
         profile.protocol,
         Protocol::Ssh | Protocol::Telnet | Protocol::Rdp | Protocol::Vnc
     ) {
-        return Err("Only SSH, TELNET, RDP and VNC sessions can use SSH gateways.");
+        return Err("Only SSH, TELNET, RDP and VNC sessions can use a proxy or SSH gateway.");
     }
     if profile.gateways.len() > MAX_GATEWAYS {
         return Err("Use up to 4 SSH gateways.");
@@ -237,6 +271,35 @@ mod tests {
         .unwrap();
         assert!(old.gateways.is_empty());
         assert!(!serde_json::to_string(&old).unwrap().contains("gateways"));
+    }
+
+    #[test]
+    fn proxy_metadata_only_on_network_protocols() {
+        let mut p = ssh(1);
+        p.proxy = Some(Proxy {
+            kind: ProxyKind::HttpConnect,
+            host: "proxy.example".into(),
+            port: 8080,
+            authenticate: true,
+        });
+        assert!(p.uses_route());
+        p.validate().unwrap();
+        let mut json = serde_json::to_value(&p).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Profile>(json.clone())
+                .unwrap()
+                .proxy,
+            p.proxy
+        );
+        json["proxy"]["password"] = serde_json::json!("fixture");
+        assert!(serde_json::from_value::<Profile>(json).is_err());
+        p.protocol = Protocol::Local;
+        assert!(validate_gateways(&p).is_err());
+        p.protocol = Protocol::Ssh;
+        for host in ["user@host", "host:8080", "host\r\nBad"] {
+            p.proxy.as_mut().unwrap().host = host.into();
+            assert!(validate_gateways(&p).is_err());
+        }
     }
 
     #[test]

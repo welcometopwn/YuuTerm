@@ -483,6 +483,206 @@ export async function checkSplits(
     "Dragging tabs reorders the strip with a drop indicator, cancel and Escape keep the order and panes, focus and live terminals stay",
   );
 
+  const marked = tabsBefore[2];
+  async function tabAction(label: string) {
+    tab(marked).dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 480,
+        clientY: 75,
+      }),
+    );
+    const find = () =>
+      [
+        ...document.querySelectorAll<HTMLButtonElement>(".context-menu button"),
+      ].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === label);
+    await until(() => !!find(), "Tab menu offers " + label);
+    find()!.click();
+  }
+  await tabAction("Pin tab");
+  await until(
+    () => tabOrder()[0] === marked && !tab(marked).querySelector(".tab-close"),
+    "Pinning moves a tab to the front and hides its close button",
+  );
+  tab(marked).dispatchEvent(
+    new MouseEvent("auxclick", { bubbles: true, button: 1 }),
+  );
+  await tabAction("Teal tab");
+  await until(
+    () =>
+      tab(marked).style.getPropertyValue("--tab-color") === "#65d9d4" &&
+      order() === panesBefore,
+    "Tab color survives pinning and middle click preserves the panes",
+  );
+  tab(marked).dispatchEvent(
+    new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 390,
+      clientY: 75,
+    }),
+  );
+  await until(
+    () =>
+      !!document.querySelector(".tab-swatches") &&
+      !document
+        .querySelector(".context-menu")
+        ?.textContent?.includes("Show session"),
+    "Tab palette opens without a redundant Show session entry",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await invoke("capture_still", { name: "tab-colors" });
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  document
+    .querySelector<HTMLElement>(".context-menu")!
+    .dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+  await frames();
+  await tabAction("Unpin tab");
+  await until(
+    () =>
+      !!tab(marked).querySelector(".tab-close") &&
+      tabOrder().join() === tabsBefore.join(),
+    "Unpinning restores the original position",
+  );
+  await tabAction("Reset tab color");
+  await until(
+    () => !tab(marked).style.getPropertyValue("--tab-color"),
+    "Reset removes the color",
+  );
+  await tabAction("Edit session");
+  await until(
+    () => !!document.querySelector('.session-editor [aria-label="Purple"]'),
+    "Session editor offers tab colors",
+  );
+  const purple = document.querySelector<HTMLButtonElement>(
+    '.session-editor [aria-label="Purple"]',
+  )!;
+  const previous = purple.previousElementSibling as HTMLButtonElement;
+  previous.focus();
+  previous.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+  );
+  await until(
+    () =>
+      document.activeElement === purple &&
+      purple.tabIndex === 0 &&
+      previous.tabIndex === -1,
+    "Arrow keys move the single color tab stop",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await invoke("capture_still", { name: "editor-tab-color" });
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  [...document.querySelectorAll<HTMLButtonElement>("dialog button")]
+    .find((b) => b.textContent?.trim() === "Save session")!
+    .click();
+  await until(
+    () =>
+      tab(marked).style.getPropertyValue("--tab-color") === "#c4a4ff" &&
+      !document.querySelector("dialog[open]"),
+    "Saving the editor applies the tab color",
+  );
+  await tabAction("Reset tab color");
+  await until(
+    () => !tab(marked).style.getPropertyValue("--tab-color"),
+    "Reset removes the editor color",
+  );
+  const waiting = tabOrder().find(
+    (id) => !tab(id).classList.contains("active"),
+  )!;
+  const waitingLive = Number(
+    document.querySelector<HTMLElement>(`.pane[data-profile-id="${waiting}"]`)!
+      .dataset.liveId,
+  );
+  const typeInto = (text: string) =>
+    invoke("session_input", {
+      id: waitingLive,
+      bytes: Array.from(new TextEncoder().encode(text)),
+    });
+  await typeInto("\x07");
+  await until(
+    () => tab(waiting).dataset.attention === "bell",
+    "A bell in a background tab marks that tab",
+  );
+  const firstBell = tab(waiting).querySelector(".tab-attention");
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await typeInto("\x07");
+  await until(
+    () => tab(waiting).querySelector(".tab-attention") !== firstBell,
+    "A later bell restarts the background tab animation",
+  );
+  await typeInto("\r\n[sudo] password for fixture: ");
+  await until(
+    () =>
+      tab(waiting).dataset.attention === "input" &&
+      !!tab(waiting).querySelector('[aria-label="Waiting for input"]'),
+    "A password question in a background tab marks it as waiting for input",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await invoke("capture_still", { name: "tab-attention" });
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  if (document.querySelector(".tab.active[data-attention]"))
+    throw Error("The active tab must not be marked");
+  tab(waiting).querySelector<HTMLButtonElement>("button")!.click();
+  await until(
+    () => !tab(waiting).dataset.attention,
+    "Opening the marked tab clears the mark",
+  );
+  tab(activeBefore ?? tabsBefore[0])
+    .querySelector<HTMLButtonElement>("button")!
+    .click();
+  // Force overflow independent of the test monitor width and font metrics.
+  const strip = document.querySelector<HTMLElement>(".tabs")!;
+  const previousWidth = strip.style.maxWidth;
+  strip.style.maxWidth = "200px";
+  try {
+    await until(
+      () => strip.scrollWidth > strip.clientWidth,
+      "Narrow tab strip overflows",
+    );
+    strip.scrollLeft = 0;
+    const wheel = (ctrlKey: boolean) =>
+      new WheelEvent("wheel", {
+        bubbles: true,
+        cancelable: true,
+        deltaY: 60,
+        ctrlKey,
+      });
+    if (!strip.dispatchEvent(wheel(true)) || strip.scrollLeft)
+      throw Error("Zoom gesture intercepted");
+    if (strip.dispatchEvent(wheel(false)) || !strip.scrollLeft)
+      throw Error("Wheel failed to scroll tabs");
+    const firstTab = tab(tabsBefore[0]);
+    const lastTab = tab(tabsBefore.at(-1)!);
+    lastTab.querySelector<HTMLButtonElement>("button")!.click();
+    await until(
+      () =>
+        lastTab.classList.contains("active") &&
+        lastTab.getBoundingClientRect().right <=
+          strip.getBoundingClientRect().right + 1,
+      "Selecting a hidden tab reveals its right edge",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await invoke("capture_still", { name: "tab-overflow" });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    firstTab.querySelector<HTMLButtonElement>("button")!.click();
+    await until(
+      () => firstTab.classList.contains("active") && strip.scrollLeft < 1,
+      "Selecting the first tab reveals its left edge",
+    );
+    if (tabOrder().join() !== tabsBefore.join())
+      throw Error("Scrolling changed tab order");
+    checks.push(
+      "Wheel scrolls overflowing tabs and leaves zoom gestures alone",
+    );
+  } finally {
+    strip.style.maxWidth = previousWidth;
+    tab(activeBefore ?? tabsBefore[0])
+      .querySelector<HTMLButtonElement>("button")!
+      .click();
+  }
   const last = pane(3)!.dataset.profileId;
   document
     .querySelector<HTMLButtonElement>(
@@ -516,4 +716,26 @@ export async function checkSplits(
   );
   await dragTo("four", 0.58);
   await dragTo("right", 0.4);
+  await until(
+    () => !!document.querySelector('[aria-label="Reopen closed tab"]'),
+    "A closed tab offers a reopen action",
+  );
+  window.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "T",
+      ctrlKey: true,
+      shiftKey: true,
+      cancelable: true,
+    }),
+  );
+  await until(
+    () =>
+      pane(0)?.dataset.profileId === last &&
+      document.querySelectorAll(".terminal-host").length === 4 &&
+      !!pane(0)?.dataset.liveId &&
+      !ids.includes(Number(pane(0)?.dataset.liveId)),
+    "Ctrl+Shift+T reopens the closed tab in a vacant pane with a new connection",
+  );
+  if (document.querySelector('[aria-label="Reopen closed tab"]'))
+    throw Error("Reopen history retained an open tab");
 }

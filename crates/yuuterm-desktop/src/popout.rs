@@ -4,10 +4,10 @@
 //! and resize that session, and hand it back. It never names a session ID.
 //!
 //! While a session is popped out its terminal output goes to the pop-out; the
-//! main window keeps polling for status only. Screen content moves between the
+//! main window polls for status and terminal reports. Screen content moves between the
 //! windows as a bounded xterm serialization.
 use super::{Backend, Poll, lock, main_only, meta};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager, State, WebviewWindow};
 use yuuterm_core::Protocol;
@@ -23,6 +23,7 @@ pub struct Popout {
     /// Label of the pop-out window that owns the terminal output.
     pub window: Option<String>,
     pub wake: std::sync::Arc<tokio::sync::Notify>,
+    pub reports: Option<Reports>,
     /// Content for the pop-out, taken once when it attaches.
     outgoing: Option<String>,
     title: String,
@@ -31,6 +32,93 @@ pub struct Popout {
     returned: Option<String>,
     /// Status last sent to the pop-out, to send changes only.
     sent: Option<(bool, bool, String)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Attention {
+    Done,
+    Bell,
+    Input,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Directory {
+    path: String,
+    marker: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Report {
+    Directory(Directory),
+    Attention(Attention),
+}
+
+// One slot per signal keeps reports bounded while the main pane is busy.
+#[derive(Default, Serialize)]
+pub struct Reports {
+    directory: Option<Directory>,
+    attention: Option<Attention>,
+}
+
+impl Popout {
+    fn record(
+        &mut self,
+        label: &str,
+        protocol: Protocol,
+        finished: bool,
+        report: Report,
+    ) -> Result<(), String> {
+        if self.window.as_deref() != Some(label) || finished {
+            return Ok(());
+        }
+        match report {
+            Report::Directory(directory) => {
+                let path = &directory.path;
+                if protocol != Protocol::Ssh
+                    || path.len() > 4096
+                    || path.contains('\\')
+                    || path.chars().any(char::is_control)
+                    || !(path.starts_with('/') && !path.starts_with("//")
+                        || !directory.marker && (path == "." || path.starts_with("./")))
+                {
+                    return Err("Invalid shell directory".into());
+                }
+                let reports = self.reports.get_or_insert_with(Default::default);
+                if directory.marker || !reports.directory.as_ref().is_some_and(|d| d.marker) {
+                    reports.directory = Some(directory);
+                }
+            }
+            Report::Attention(kind) => {
+                let reports = self.reports.get_or_insert_with(Default::default);
+                reports.attention = reports.attention.max(Some(kind));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn popout_report(
+    window: WebviewWindow,
+    state: State<Backend>,
+    report: Report,
+) -> Result<(), String> {
+    popout_only(&window)?;
+    let mut sessions = lock(&state.sessions)?;
+    if let Some(session) = sessions
+        .values_mut()
+        .find(|s| s.popout.window.as_deref() == Some(window.label()))
+    {
+        let snapshot = session.live.snapshot();
+        session
+            .popout
+            .record(window.label(), snapshot.protocol, snapshot.finished, report)?;
+        session.wake.notify_one();
+    }
+    Ok(())
 }
 
 fn popout_only(window: &WebviewWindow) -> Result<(), String> {
@@ -277,6 +365,7 @@ fn drain(state: &Backend, id: u64) -> Result<Poll, String> {
         chunks,
         more: !s.output.is_empty(),
         logging: s.output_log.as_ref().map(|l| l.status()),
+        reports: None,
         popped: false,
     })
 }
@@ -468,6 +557,83 @@ pub fn capture_popout_taskbar_ids(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn attached() -> Popout {
+        Popout {
+            window: Some("term-1".into()),
+            ..Default::default()
+        }
+    }
+
+    fn directory(path: &str, marker: bool) -> Report {
+        Report::Directory(Directory {
+            path: path.into(),
+            marker,
+        })
+    }
+
+    #[test]
+    fn only_the_current_live_window_can_report() {
+        let mut state = attached();
+        for (window, finished) in [("term-2", false), ("term-1", true)] {
+            state
+                .record(
+                    window,
+                    Protocol::Ssh,
+                    finished,
+                    Report::Attention(Attention::Bell),
+                )
+                .unwrap();
+            assert!(state.reports.is_none());
+        }
+        assert!(
+            state
+                .record("term-1", Protocol::Telnet, false, directory("/tmp", true))
+                .is_err()
+        );
+        for path in [
+            "//host",
+            "relative",
+            "/a\nb",
+            "/a\\b",
+            &format!("/{}", "x".repeat(4096)),
+        ] {
+            assert!(
+                state
+                    .record("term-1", Protocol::Ssh, false, directory(path, false))
+                    .is_err()
+            );
+        }
+        assert!(
+            state
+                .record("term-1", Protocol::Ssh, false, directory("./home", true))
+                .is_err()
+        );
+        assert!(state.reports.is_none());
+    }
+
+    #[test]
+    fn reports_keep_latest_marker_and_strongest_attention() {
+        let mut state = attached();
+        for report in [
+            directory("./src", false),
+            directory("/tmp", true),
+            directory("/work", true),
+            directory(".", false),
+            Report::Attention(Attention::Bell),
+            Report::Attention(Attention::Input),
+            Report::Attention(Attention::Done),
+        ] {
+            state
+                .record("term-1", Protocol::Ssh, false, report)
+                .unwrap();
+        }
+        let reports = state.reports.take().unwrap();
+        assert_eq!(reports.directory.unwrap().path, "/work");
+        assert!(reports.attention == Some(Attention::Input));
+    }
+
     #[test]
     fn snapshots_are_bounded() {
         assert!(super::valid_snapshot(&"x".repeat(super::SNAPSHOT_LIMIT)).is_ok());

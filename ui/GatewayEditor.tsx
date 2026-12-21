@@ -14,11 +14,14 @@ export function GatewayEditor({
   profile,
   profiles,
   onChange,
+  onProxy,
 }: {
   profile: Profile;
   profiles: Profile[];
+  onProxy: (value: Profile["proxy"]) => void;
   onChange: (gateways: Gateway[]) => void;
 }) {
+  const proxy = profile.proxy;
   const gateways = profile.gateways ?? [];
   const choices = savedChoices(profile, profiles);
   const broken = brokenGateways(profile, profiles);
@@ -35,8 +38,73 @@ export function GatewayEditor({
   };
   return (
     <fieldset className="session-statistics-settings gateway-settings">
-      <legend>SSH gateway (jump hosts)</legend>
-      {!gateways.length && <p className="hint">Direct connection</p>}
+      <legend>Proxy and SSH gateways</legend>
+      <label>
+        Proxy
+        <select
+          value={proxy?.kind ?? ""}
+          onChange={(event) => {
+            const kind = event.target.value;
+            onProxy(
+              kind === "Socks5" || kind === "HttpConnect"
+                ? {
+                    kind,
+                    host: proxy?.host ?? "",
+                    port: kind === "Socks5" ? 1080 : 8080,
+                    authenticate: proxy?.authenticate ?? false,
+                  }
+                : undefined,
+            );
+          }}
+        >
+          <option value="">None</option>
+          <option value="Socks5">SOCKS5</option>
+          <option value="HttpConnect">HTTP CONNECT</option>
+        </select>
+      </label>
+      {proxy && (
+        <>
+          <div className="form-row">
+            <label>
+              Proxy host
+              <input
+                maxLength={253}
+                value={proxy.host}
+                onChange={(e) =>
+                  onProxy({ ...proxy, host: e.target.value.trim() })
+                }
+              />
+            </label>
+            <label className="port-field">
+              Proxy port
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={proxy.port || ""}
+                onChange={(e) =>
+                  onProxy({ ...proxy, port: Number(e.target.value) })
+                }
+              />
+            </label>
+          </div>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={proxy.authenticate}
+              onChange={(e) =>
+                onProxy({ ...proxy, authenticate: e.target.checked })
+              }
+            />
+            Ask for proxy credentials in Windows
+          </label>
+          <p className="hint">
+            The proxy connects to the first SSH gateway or the destination.
+            Proxy credentials travel unencrypted. Use a trusted network.
+          </p>
+        </>
+      )}
+      {!proxy && !gateways.length && <p className="hint">Direct connection</p>}
       {gateways.map((g, index) => {
         const n = index + 1;
         const source =
@@ -214,7 +282,7 @@ export function GatewayEditor({
         Add gateway
       </button>
       {gateways.length >= MAX_GATEWAYS && <small>Up to 4 gateways</small>}
-      {gateways.length > 0 && (
+      {(proxy || gateways.length > 0) && (
         <p className="gateway-path" aria-label="Connection path">
           {gatewayPath(profile, profiles)}
         </p>

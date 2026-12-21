@@ -405,6 +405,57 @@ export async function checkQol(
         ?.textContent?.includes("Downloaded 2 items") ?? false,
     "Two files download in one batch",
   );
+  await until(
+    () => document.querySelectorAll(".transfer-done").length === 2,
+    "Both real SFTP downloads finish in the queue",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await invoke("capture_still", { name: "transfer-queue" });
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  button("Clear done", ".transfer-queue").click();
+  await until(
+    () => !document.querySelector(".transfer-queue"),
+    "Completed downloads can be cleared",
+  );
+  const { transfers } = await import("./transfer-queue");
+  const destination = await invoke<{ token: number }>("transfer_pick_folder", {
+    id: liveId(),
+  });
+  transfers.enqueue(liveId(), [
+    {
+      name: "retry-test.txt",
+      job: {
+        kind: "download",
+        path: "/fixture/retry-test.txt",
+        folder: destination.token,
+      },
+    },
+  ]);
+  await until(
+    () => !!document.querySelector(".transfer-failed"),
+    "Missing file stays failed until manual retry",
+  );
+  click("Upload file");
+  await until(
+    () =>
+      !!document.querySelector(".transfer-done") &&
+      !!document.querySelector('[aria-label="Actions for retry-test.txt"]'),
+    "A queued upload creates the missing file over SFTP",
+  );
+  click("Retry retry-test.txt");
+  await until(
+    () =>
+      document.querySelectorAll(".transfer-done").length === 2 &&
+      transfers
+        .forLive(liveId())
+        .every((t) => t.bytes === 33000 && t.speed > 0),
+    "Manual retry downloads the uploaded bytes with measured speed",
+  );
+  document.querySelector<HTMLElement>(".file-list")!.scrollLeft = 0;
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await invoke("capture_still", { name: "queue-retry" });
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  button("Clear done", ".transfer-queue").click();
   pick("qol-a.txt");
   pick("qol-b.txt", { shiftKey: true });
   await until(

@@ -27,21 +27,26 @@ use windows::{
         },
         UI::{
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU,
-                VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
-                VK_TAB,
+                GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL,
+                VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL,
+                VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
             },
             WindowsAndMessaging::*,
         },
     },
     core::w,
 };
+use yuuterm_core::RdpShortcut;
 
 /// Command-line switch that runs the helper instead of the application.
 pub const HELPER_ARG: &str = "--rdp-key-hook";
 /// Window property on control hosts whose combinations go to the remote.
 const PROPERTY: windows::core::PCWSTR = w!("YuuTermRdpRemoteKeys");
 const INPUT_HOST: windows::core::PCWSTR = w!("YuuTermRdpInputHost");
+const REGISTRATION: windows::core::PCWSTR = w!("YuuTermRdpKeyRegistration");
+static NEXT_REGISTRATION: AtomicUsize = AtomicUsize::new(1);
+const SHORTCUT_MASK: windows::core::PCWSTR = w!("YuuTermRdpShortcutMask");
 static HELPER: Once = Once::new();
 /// YuuTerm's process ID, in the helper.
 static PARENT: AtomicU32 = AtomicU32::new(0);
@@ -51,13 +56,22 @@ static PARENT: AtomicU32 = AtomicU32::new(0);
 #[derive(Clone, Copy, Default)]
 struct HeldKeys {
     host: HWND,
+    receiver: HWND,
+    generation: usize,
     win_alone: Option<VIRTUAL_KEY>,
     mods_sent: u32,
-    tab_sent: bool,
-    escape_sent: bool,
+    pending_win: Option<(VIRTUAL_KEY, u32)>,
+    win_sent: Option<u32>,
+    // First key of a deferred remote chord, paired with its own key-up.
+    companion: Option<(VIRTUAL_KEY, u32)>,
+    local_tab: bool,
+    win_spent: Option<VIRTUAL_KEY>,
+    tab_sent: Option<bool>,
+    escape_sent: Option<bool>,
 }
 
 impl HeldKeys {
+    #[cfg(test)]
     fn for_host(self, host: HWND) -> Self {
         if self.host == host {
             self
@@ -79,17 +93,16 @@ impl HeldKeys {
 
     // Keep repeats and key-up on the path that accepted key-down, even
     // when the user releases Alt or Ctrl before Tab or Esc.
-    fn route(&mut self, vk: VIRTUAL_KEY, up: bool, alt: bool, ctrl: bool) -> bool {
+    fn route(&mut self, vk: VIRTUAL_KEY, up: bool, remote: bool) -> bool {
         let sent = match vk {
             VK_TAB => &mut self.tab_sent,
             VK_ESCAPE => &mut self.escape_sent,
-            _ => return taken(vk, alt, ctrl),
+            _ => return remote,
         };
         if up {
-            return std::mem::take(sent);
+            return sent.take().unwrap_or(false);
         }
-        *sent |= taken(vk, alt, ctrl);
-        *sent
+        *sent.get_or_insert(remote)
     }
 }
 
@@ -171,13 +184,23 @@ unsafe extern "system" fn receive(
 
 /// Routes the combinations of this control host to the remote computer. The
 /// property holds the receiver window the helper posts the keys to.
-pub fn register(host: HWND) {
+pub fn register(host: HWND, mut mask: u32, local_task_view: bool) {
+    if local_task_view && mask & RdpShortcut::Windows.bit() != 0 {
+        mask |= LOCAL_TASK_VIEW;
+    }
     let receiver = RECEIVER.with(|r| *r);
     if receiver.is_invalid() {
         eprintln!("rdp: keyboard receiver unavailable; Windows key combinations stay local");
         return;
     }
     unsafe {
+        let generation = NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
+        if SetPropW(host, REGISTRATION, Some(HANDLE(generation as *mut _))).is_err() {
+            return;
+        }
+        if SetPropW(host, SHORTCUT_MASK, Some(HANDLE(mask as usize as *mut _))).is_err() {
+            return;
+        }
         let _ = SetPropW(host, PROPERTY, Some(HANDLE(receiver.0)));
     }
     HELPER.call_once(|| {
@@ -238,6 +261,8 @@ pub fn unregister(host: HWND, input: HWND) {
             let _ = RemovePropW(input, INPUT_HOST);
         }
         let _ = RemovePropW(host, PROPERTY);
+        let _ = RemovePropW(host, SHORTCUT_MASK);
+        let _ = RemovePropW(host, REGISTRATION);
     }
 }
 
@@ -296,6 +321,9 @@ unsafe extern "system" fn parent_check(_: HWND, _: u32, _: usize, _: u32) {
     }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    if !HELD.get().host.is_invalid() {
+        focused_state(target());
+    }
     if pid == PARENT.load(Ordering::Relaxed) {
         rehook();
     }
@@ -351,10 +379,16 @@ pub fn input_routes_to(input: HWND, host: HWND) -> bool {
 }
 
 /// Whether this key belongs to a combination the local Windows would take.
-fn taken(vk: VIRTUAL_KEY, alt: bool, ctrl: bool) -> bool {
-    matches!(vk, VK_LWIN | VK_RWIN)
-        || (alt && matches!(vk, VK_TAB | VK_ESCAPE))
-        || (ctrl && vk == VK_ESCAPE)
+fn shortcut(vk: VIRTUAL_KEY, alt: bool, ctrl: bool, shift: bool) -> Option<RdpShortcut> {
+    use RdpShortcut::*;
+    match vk {
+        VK_LWIN | VK_RWIN => Some(Windows),
+        VK_TAB if alt => Some(AltTab),
+        VK_ESCAPE if alt => Some(AltEsc),
+        VK_ESCAPE if ctrl && shift => Some(CtrlShiftEsc),
+        VK_ESCAPE if ctrl => Some(CtrlEsc),
+        _ => None,
+    }
 }
 
 /// Forwarded key: scan code, 0x100 for extended keys, KEY_UP for a release.
@@ -407,19 +441,203 @@ fn post(receiver: HWND, host: HWND, data: u32) -> bool {
     .is_ok()
 }
 
+const LOCAL_TASK_VIEW: u32 = 1 << 16;
+const TASK_VIEW_INPUT: usize = 0x5954_5456;
+
+// Replay precisely the local Task View shortcut. Both keys are released in
+// the same SendInput call. The helper ignores these four tagged events.
+fn show_task_view() {
+    let events = [
+        (VK_LWIN, false),
+        (VK_TAB, false),
+        (VK_TAB, true),
+        (VK_LWIN, true),
+    ]
+    .map(|(vk, up)| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: (if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    Default::default()
+                }) | (if vk == VK_LWIN {
+                    KEYEVENTF_EXTENDEDKEY
+                } else {
+                    Default::default()
+                }),
+                dwExtraInfo: TASK_VIEW_INPUT,
+                ..Default::default()
+            },
+        },
+    });
+    unsafe {
+        SendInput(&events, size_of::<INPUT>() as i32);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WinEvent {
+    Pass,
+    Consume,
+    Remote(u32),
+    RemotePair(u32, u32),
+    TaskView,
+}
+
+impl HeldKeys {
+    fn deferred_windows_key(
+        &mut self,
+        vk: VIRTUAL_KEY,
+        scan: u32,
+        up: bool,
+        bare_tab: bool,
+    ) -> WinEvent {
+        use WinEvent::*;
+        if self.local_tab && vk == VK_TAB {
+            if up {
+                self.local_tab = false;
+            }
+            return Consume;
+        }
+        if let Some((key, original)) = self.companion
+            && key == vk
+        {
+            if up {
+                self.companion = None;
+            }
+            return Remote(original | if up { KEY_UP } else { 0 });
+        }
+        if self.win_spent == Some(vk) {
+            if up {
+                self.win_spent = None;
+            }
+            return Consume;
+        }
+        if let Some((pending, win_scan)) = self.pending_win {
+            if vk == pending {
+                if up {
+                    self.pending_win = None;
+                    return Remote(win_scan | START | KEY_UP);
+                }
+                return Consume;
+            }
+            if up {
+                return Pass;
+            }
+            self.pending_win = None;
+            if vk == VK_TAB && bare_tab {
+                self.local_tab = true;
+                self.win_spent = Some(pending);
+                return TaskView;
+            }
+            self.win_sent = Some(win_scan);
+            self.companion = Some((vk, scan));
+            return RemotePair(win_scan, scan);
+        }
+        if matches!(vk, VK_LWIN | VK_RWIN) {
+            if up {
+                if self.win_sent == Some(scan) {
+                    self.win_sent = None;
+                    return Remote(scan | KEY_UP);
+                }
+            } else if self.win_sent.is_none() {
+                self.pending_win = Some((vk, scan));
+            }
+            return Consume;
+        }
+        Pass
+    }
+
+    fn release_on_blur(self) {
+        if self.host.is_invalid() || !owned_by(self.host, PARENT.load(Ordering::Relaxed)) {
+            return;
+        }
+        let receiver = HWND(unsafe { GetPropW(self.host, PROPERTY) }.0);
+        // A destroyed or re-used host no longer owns these key releases.
+        if receiver != self.receiver
+            || receiver.is_invalid()
+            || unsafe { GetPropW(self.host, REGISTRATION) }.0 as usize != self.generation
+        {
+            return;
+        }
+        for scan in [
+            self.companion.map(|(_, scan)| scan),
+            self.win_sent,
+            self.tab_sent.filter(|&sent| sent).map(|_| 0x0f),
+            self.escape_sent.filter(|&sent| sent).map(|_| 0x01),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            post(receiver, self.host, scan | KEY_UP);
+        }
+        if self.mods_sent != 0 {
+            post(receiver, self.host, MODS_UP | self.mods_sent);
+        }
+    }
+}
+
+fn focused_state(focus: Option<(HWND, HWND)>) -> HeldKeys {
+    let (host, receiver) = focus.unwrap_or_default();
+    let generation = if host.is_invalid() {
+        0
+    } else {
+        unsafe { GetPropW(host, REGISTRATION) }.0 as usize
+    };
+    let old = HELD.get();
+    if old.host == host && old.receiver == receiver && old.generation == generation {
+        return old;
+    }
+    old.release_on_blur();
+    let current = HeldKeys {
+        host,
+        receiver,
+        generation,
+        ..Default::default()
+    };
+    HELD.set(current);
+    current
+}
+
 unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
-        let Some((host, receiver)) = target() else {
-            HELD.set(HeldKeys::default());
+        let focus = target();
+        let mut state = focused_state(focus);
+        let Some((host, receiver)) = focus else {
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };
         };
-        let mut state = HELD.get().for_host(host);
         let key = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let vk = VIRTUAL_KEY(key.vkCode as u16);
         let alt = key.flags.0 & LLKHF_ALTDOWN.0 != 0;
         let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
         let up = key.flags.0 & LLKHF_UP.0 != 0;
         let win = matches!(vk, VK_LWIN | VK_RWIN);
+        if key.dwExtraInfo == TASK_VIEW_INPUT && key.flags.0 & LLKHF_INJECTED.0 != 0 {
+            return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+        }
+        let shift = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } < 0;
+        let mask = unsafe { GetPropW(host, SHORTCUT_MASK) }.0 as usize as u32;
+        let scan = key_data(key.scanCode, key.flags.0 & LLKHF_EXTENDED.0 != 0, false);
+        if mask & LOCAL_TASK_VIEW != 0 {
+            let action = state.deferred_windows_key(vk, scan, up, !alt && !ctrl && !shift);
+            if action != WinEvent::Pass {
+                HELD.set(state);
+                match action {
+                    WinEvent::Remote(data) => {
+                        post(receiver, host, data);
+                    }
+                    WinEvent::RemotePair(first, second) => {
+                        post(receiver, host, first);
+                        post(receiver, host, second);
+                    }
+                    WinEvent::TaskView => show_task_view(),
+                    WinEvent::Consume | WinEvent::Pass => {}
+                }
+                return LRESULT(1);
+            }
+        }
         let start = state.start_menu(vk, up);
         // The held modifiers reach the session through the normal input path,
         // which did not keep them in order with SendKeys: Ctrl+Shift+Esc and
@@ -431,7 +649,8 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             post(receiver, host, MODS_UP | released);
         }
         let mut routed = state;
-        if routed.route(vk, up, alt, ctrl) {
+        let remote = shortcut(vk, alt, ctrl, shift).is_some_and(|s| mask & s.bit() != 0);
+        if routed.route(vk, up, remote) {
             let extended = key.flags.0 & LLKHF_EXTENDED.0 != 0;
             let mut data = key_data(key.scanCode, extended, up);
             if start {
@@ -443,6 +662,9 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             }
             if post(receiver, host, data) {
                 routed.mods_sent |= data & (MOD_CTRL | MOD_SHIFT | MOD_ALT);
+                if win {
+                    routed.win_sent = (!up).then_some(scan);
+                }
                 HELD.set(routed);
                 return LRESULT(1);
             }
@@ -450,6 +672,8 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                 state = routed;
             }
             state.win_alone = None;
+        } else {
+            state = routed;
         }
         HELD.set(state);
     }
@@ -486,45 +710,84 @@ mod tests {
     }
     #[test]
     fn only_system_combinations_are_taken() {
-        assert!(taken(VK_LWIN, false, false));
-        assert!(taken(VK_RWIN, false, false));
-        assert!(taken(VK_TAB, true, false));
-        assert!(taken(VK_ESCAPE, true, false));
-        assert!(taken(VK_ESCAPE, false, true));
-        assert!(!taken(VK_TAB, false, false));
-        assert!(!taken(VK_ESCAPE, false, false));
-        assert!(!taken(VIRTUAL_KEY(b'R' as u16), false, false));
+        use RdpShortcut::*;
+        assert_eq!(shortcut(VK_RWIN, false, false, false), Some(Windows));
+        assert_eq!(shortcut(VK_TAB, true, false, false), Some(AltTab));
+        assert_eq!(shortcut(VK_ESCAPE, true, false, false), Some(AltEsc));
+        assert_eq!(shortcut(VK_ESCAPE, false, true, true), Some(CtrlShiftEsc));
+        assert_eq!(shortcut(VK_ESCAPE, false, true, false), Some(CtrlEsc));
+        assert_eq!(shortcut(VK_TAB, false, false, false), None);
+        assert_eq!(
+            shortcut(VIRTUAL_KEY(b'R' as u16), false, false, false),
+            None
+        );
     }
 
     #[test]
-    fn shortcut_releases_follow_the_press_in_either_order() {
-        for (vk, alt, ctrl) in [
-            (VK_TAB, true, false),
-            (VK_ESCAPE, true, false),
-            (VK_ESCAPE, false, true),
-        ] {
-            let mut keys = HeldKeys::default();
-            assert!(keys.route(vk, false, alt, ctrl));
-            assert!(keys.route(vk, true, alt, ctrl));
-            assert!(keys.route(vk, false, alt, ctrl));
-            assert!(keys.route(vk, false, false, false));
-            assert!(keys.route(vk, true, false, false));
-            assert!(!keys.route(vk, true, false, false));
-            assert!(!keys.route(vk, false, false, false));
-            assert!(!keys.route(vk, true, alt, ctrl));
+    fn shortcut_repeats_and_releases_follow_the_first_press() {
+        for vk in [VK_TAB, VK_ESCAPE] {
+            for remote in [false, true] {
+                let mut keys = HeldKeys::default();
+                assert_eq!(keys.route(vk, false, remote), remote);
+                assert_eq!(keys.route(vk, false, !remote), remote);
+                assert_eq!(keys.route(vk, true, !remote), remote);
+                assert!(!keys.route(vk, true, true));
+            }
         }
     }
 
     #[test]
     fn pending_tab_and_escape_releases_are_independent_and_stay_with_the_host() {
         let mut keys = HeldKeys::default();
-        assert!(keys.route(VK_TAB, false, true, false));
-        assert!(keys.route(VK_ESCAPE, false, false, true));
+        assert!(keys.route(VK_TAB, false, true));
+        assert!(keys.route(VK_ESCAPE, false, true));
         let other = HWND(std::ptr::without_provenance_mut(2));
-        assert!(!keys.for_host(other).route(VK_TAB, true, true, false));
-        assert!(keys.route(VK_ESCAPE, true, false, false));
-        assert!(keys.route(VK_TAB, true, false, false));
+        assert!(!keys.for_host(other).route(VK_TAB, true, true));
+        assert!(keys.route(VK_ESCAPE, true, false));
+        assert!(keys.route(VK_TAB, true, false));
     }
+    #[test]
+    fn local_task_view_never_sends_win_or_tab_to_the_session() {
+        use WinEvent::*;
+        let mut s = HeldKeys::default();
+        for (vk, scan, up, action) in [
+            (VK_LWIN, 0x15b, false, Consume),
+            (VK_TAB, 0xf, false, TaskView),
+            (VK_TAB, 0xf, false, Consume),
+            (VK_LWIN, 0x15b, true, Consume),
+            (VK_TAB, 0xf, true, Consume),
+            (VK_RWIN, 0x15c, false, Consume),
+            (VK_RWIN, 0x15c, true, Remote(0x15c | KEY_UP | START)),
+        ] {
+            assert_eq!(s.deferred_windows_key(vk, scan, up, true), action);
+        }
+    }
+
+    #[test]
+    fn remote_run_pairs_both_keydowns_and_releases_in_either_order() {
+        use WinEvent::*;
+        let r = VIRTUAL_KEY(b'R' as u16);
+        for win_first in [false, true] {
+            let mut s = HeldKeys::default();
+            assert_eq!(s.deferred_windows_key(VK_LWIN, 0x15b, false, true), Consume);
+            assert_eq!(
+                s.deferred_windows_key(r, 0x13, false, true),
+                RemotePair(0x15b, 0x13)
+            );
+            assert_eq!(s.deferred_windows_key(r, 0x13, false, true), Remote(0x13));
+            let mut keys = [(r, 0x13), (VK_LWIN, 0x15b)];
+            if win_first {
+                keys.reverse();
+            }
+            for (vk, scan) in keys {
+                assert_eq!(
+                    s.deferred_windows_key(vk, scan, true, true),
+                    Remote(scan | KEY_UP)
+                );
+            }
+        }
+    }
+
     #[test]
     fn forwarded_keys_carry_scan_code_and_flags() {
         // Left Windows key: scan 0x5B, extended.
