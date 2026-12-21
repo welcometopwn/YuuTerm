@@ -333,9 +333,8 @@ export async function checkDialogLayout(
       await until(
         () =>
           port() === "8080" &&
-          !!panel
-            .querySelector(".gateway-path")
-            ?.textContent?.includes("proxy.example.org:8080"),
+          panel.querySelector(".gateway-path")?.textContent?.split(" → ")[1] ===
+            "proxy.example.org:8080",
         "HTTP CONNECT keeps the host and updates the route",
       );
       await still("proxy-route");
