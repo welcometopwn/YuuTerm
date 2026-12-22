@@ -1,3 +1,4 @@
+import { StatisticsEditor } from "./StatisticsEditor";
 import { themeFor } from "./themes";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -650,40 +651,10 @@ export function Appearance({
           aria-labelledby="settings-tab-statistics"
           hidden={tab !== "statistics"}
         >
-          <h3>SSH sessions</h3>
-          <Toggle
-            label="Show host statistics"
-            name="Show host statistics by default"
-            hint="Individual sessions can override this default."
-            value={draft.statistics.enabled}
-            onChange={(enabled) =>
-              setDraft((p) => ({
-                ...p,
-                statistics: { ...p.statistics, enabled },
-              }))
-            }
+          <StatisticsEditor
+            global={draft.statistics}
+            change={(statistics) => setDraft((p) => ({ ...p, statistics }))}
           />
-          <label className="preference-row" data-setting="Network rate unit">
-            Network rate unit
-            <select
-              aria-label="Network rate unit"
-              value={draft.statistics.network_unit}
-              onChange={(e) =>
-                setDraft((p) => ({
-                  ...p,
-                  statistics: {
-                    ...p.statistics,
-                    network_unit: e.target
-                      .value as Preferences["statistics"]["network_unit"],
-                  },
-                }))
-              }
-            >
-              <option value="Megabytes">MB/s — megabytes per second</option>
-              <option value="Kilobytes">kB/s — kilobytes per second</option>
-              <option value="Megabits">Mbit/s — megabits per second</option>
-            </select>
-          </label>
         </div>
         <div
           role="tabpanel"

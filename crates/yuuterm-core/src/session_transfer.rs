@@ -17,7 +17,21 @@ pub fn parse_import_with_icons(
             skipped: Vec::new(),
         })
     } else {
-        crate::mobaxterm::parse_with_icons(bytes, icons)
+        let text = crate::mobaxterm::decode(bytes)?;
+        let start = text.trim_start();
+        if start.starts_with('<') {
+            crate::connection_import::mremote(start)
+        } else if start.starts_with(['[', ';', '#'])
+            || !start
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .contains([',', ';', '\t'])
+        {
+            crate::mobaxterm::parse_text(&text, icons)
+        } else {
+            crate::connection_import::royal(&text)
+        }
     }
 }
 #[derive(Serialize, Deserialize)]

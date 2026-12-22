@@ -200,25 +200,94 @@ pub fn validate_ssh_commands(categories: &[CommandCategory]) -> Result<(), Strin
     Ok(())
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize)]
 pub enum NetworkUnit {
     #[default]
     Megabytes,
     Kilobytes,
     Megabits,
+    Auto,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum MemoryDisplay {
+    Pair,
+    Percent,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum DiskDisplay {
+    UsedPercent,
+    FreePercent,
+    UsedSize,
+    FreeSize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct StatisticsSettings {
     pub enabled: bool,
     pub network_unit: NetworkUnit,
+    pub metrics: Vec<crate::StatisticsItem>,
+    pub interval: u8,
+    pub compact: bool,
+    pub memory: MemoryDisplay,
+    pub disk: DiskDisplay,
+    pub warnings: [Option<u8>; 3],
 }
+
+impl StatisticsSettings {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !matches!(self.interval, 1 | 3 | 5 | 10 | 30)
+            || self.metrics.is_empty()
+            || self.metrics.len() > 15
+            || self
+                .metrics
+                .iter()
+                .enumerate()
+                .any(|(i, m)| self.metrics[..i].contains(m))
+            || self
+                .warnings
+                .iter()
+                .flatten()
+                .any(|n| !(1..=100).contains(n))
+        {
+            return Err("Invalid host statistics settings");
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn statistics_defaults_and_limits() {
+    let mut old: StatisticsSettings =
+        serde_json::from_str(r#"{"enabled":false,"network_unit":"Kilobytes"}"#).unwrap();
+    assert!(!old.enabled);
+    assert_eq!(old.metrics.len(), 7);
+    old.validate().unwrap();
+    old.metrics.push(crate::StatisticsItem::Cpu);
+    assert!(old.validate().is_err());
+    old.metrics.pop();
+    old.interval = 0;
+    assert!(old.validate().is_err());
+    old.interval = 30;
+    old.warnings = [None, Some(101), Some(50)];
+    assert!(old.validate().is_err());
+}
+
 impl Default for StatisticsSettings {
     fn default() -> Self {
+        use crate::StatisticsItem::*;
         Self {
             enabled: true,
             network_unit: NetworkUnit::Megabytes,
+            metrics: vec![Host, Cpu, Memory, Network, Uptime, Disk, Latency],
+            interval: 1,
+            compact: false,
+            memory: MemoryDisplay::Pair,
+            disk: DiskDisplay::UsedPercent,
+            warnings: [Some(90), Some(90), Some(90)],
         }
     }
 }
@@ -444,6 +513,7 @@ impl Preferences {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.statistics.validate()?;
         self.highlighting.validate()?;
         self.behavior.validate()?;
         validate_ssh_commands(&self.ssh_commands)?;

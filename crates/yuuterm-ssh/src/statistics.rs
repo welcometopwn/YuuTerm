@@ -5,8 +5,106 @@ use serde::Serialize;
 
 pub const COMMAND: &str = r#"sh -c 'LC_ALL=C; export LC_ALL; printf "YUUTERM_STATS_V2\n"; head -n 1 /proc/stat; grep -E "^(MemTotal|MemAvailable):" /proc/meminfo; df -Pk / | tail -n 1; printf "UPTIME "; cat /proc/uptime; printf "HOST "; uname -n; printf "KERNEL "; uname -srm; printf "OS "; grep -m 1 "^PRETTY_NAME=" /etc/os-release 2>/dev/null || printf "PRETTY_NAME=Linux\n"; printf "YUUTERM_NET\n"; head -n 66 /proc/net/dev; printf "YUUTERM_ROUTE\n"; head -n 66 /proc/net/route'"#;
 
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Extras {
+    pub temperature: bool,
+    pub load: bool,
+    pub swap: bool,
+    pub io: bool,
+    pub processes: bool,
+    pub network: bool,
+}
+
+pub fn command(extras: Extras) -> String {
+    let mut cmd = String::new();
+    if extras.temperature {
+        cmd.push_str(r#"; for n in /sys/class/hwmon/hwmon*/name /sys/class/thermal/thermal_zone*/type; do [ -r "$n" ] || continue; read -r kind < "$n" || continue; case "$kind" in coretemp|k10temp|zenpower|cpu_thermal|cpu-thermal|x86_pkg_temp) for t in "${n%/*}"/temp1_input "${n%/*}"/temp; do if [ -r "$t" ] && read -r v < "$t"; then echo "TEMP $v"; break 2; fi; done;; esac; done"#);
+    }
+    if extras.load {
+        cmd.push_str(r#"; if read -r a b c rest < /proc/loadavg; then echo "LOAD $a $b $c"; fi"#);
+    }
+    if extras.swap {
+        cmd.push_str(r#"; grep -E "^(SwapTotal|SwapFree):" /proc/meminfo"#);
+    }
+    if extras.io {
+        cmd.push_str(r#"; for d in /sys/block/*; do if [ -e "$d/device" ] && read -r a b r c e f w rest < "$d/stat"; then echo "$r $w"; fi; done | LC_ALL=C awk '{r+=$1;w+=$2} END{if(NR)printf "IO %.0f %.0f\n",r*512,w*512}'"#);
+    }
+    if extras.processes {
+        cmd.push_str(r#"; ps -e -o pid= 2>/dev/null | awk 'END{if(NR)print "PROCS",NR}'"#);
+    }
+    if cmd.is_empty() {
+        COMMAND.to_owned()
+    } else {
+        format!(
+            "{}{}; :'",
+            COMMAND.trim_end_matches('\''),
+            cmd.replace('\'', "'\\''")
+        )
+    }
+}
+
+#[derive(Default, Debug, Serialize)]
+pub struct Additional {
+    temperature: Option<f64>,
+    load: Option<[f64; 3]>,
+    swap_used: Option<u64>,
+    swap_total: Option<u64>,
+    io_read: Option<u64>,
+    io_write: Option<u64>,
+    processes: Option<u32>,
+}
+
+fn additional(text: &str) -> Additional {
+    let mut out = Additional::default();
+    let mut free = None;
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(name) = fields.next() else { continue };
+        let mut next = || fields.next()?.parse::<u64>().ok();
+        match name {
+            "TEMP" => {
+                out.temperature = fields
+                    .next()
+                    .and_then(|v| v.parse::<i32>().ok())
+                    .filter(|v| (-50000..=200000).contains(v))
+                    .map(|v| f64::from(v) / 1000.0)
+            }
+            "LOAD" => {
+                let mut value = || {
+                    fields
+                        .next()?
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| (0.0..=1e9).contains(v))
+                };
+                if let (Some(a), Some(b), Some(c)) = (value(), value(), value()) {
+                    out.load = Some([a, b, c]);
+                }
+            }
+            "SwapTotal:" => out.swap_total = next().and_then(|v| v.checked_mul(1024)),
+            "SwapFree:" => free = next().and_then(|v| v.checked_mul(1024)),
+            "IO" => {
+                out.io_read = next();
+                out.io_write = next();
+            }
+            "PROCS" => out.processes = next().and_then(|v| u32::try_from(v).ok()),
+            _ => {}
+        }
+    }
+    out.swap_used = out
+        .swap_total
+        .zip(free)
+        .and_then(|(total, free)| total.checked_sub(free));
+    out
+}
+
 #[derive(Debug, Serialize)]
 pub struct Sample {
+    #[serde(flatten)]
+    pub additional: Additional,
+    pub disk_free_bytes: u64,
+    pub disk_used_bytes: u64,
     pub request_ms: f64,
     pub cpu_total: u64,
     pub cpu_idle: u64,
@@ -180,6 +278,13 @@ pub(crate) fn parse(bytes: &[u8], request_ms: f64) -> Result<Sample> {
         .checked_mul(1024)
         .ok_or_else(|| anyhow::anyhow!("Memory counter overflow"))?;
     Ok(Sample {
+        additional: additional(text),
+        disk_free_bytes: disk_free
+            .checked_mul(1024)
+            .ok_or_else(|| anyhow::anyhow!("Disk counter overflow"))?,
+        disk_used_bytes: disk_used
+            .checked_mul(1024)
+            .ok_or_else(|| anyhow::anyhow!("Disk counter overflow"))?,
         request_ms,
         cpu_total: total,
         cpu_idle: idle,
@@ -202,6 +307,34 @@ pub(crate) fn parse(bytes: &[u8], request_ms: f64) -> Result<Sample> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optional_readings_are_independent_and_bounded() {
+        let a = additional(
+            "LOAD 0.1 2.5 3.0\nSwapTotal: 1024 kB\nSwapFree: 512 kB\nTEMP 52500\nIO 1000 2000\nPROCS 42",
+        );
+        assert_eq!(a.temperature, Some(52.5));
+        assert_eq!(a.load, Some([0.1, 2.5, 3.0]));
+        assert_eq!(a.swap_used, Some(524288));
+        assert_eq!(
+            (a.io_read, a.io_write, a.processes),
+            (Some(1000), Some(2000), Some(42))
+        );
+        let b = additional("TEMP 999999\nLOAD NaN 0 0\nSwapFree: 11\nSwapTotal: 1\nPROCS -1");
+        assert!(
+            b.temperature.is_none()
+                && b.load.is_none()
+                && b.swap_used.is_none()
+                && b.processes.is_none()
+        );
+        assert_eq!(command(Extras::default()), COMMAND);
+        let one = command(Extras {
+            io: true,
+            ..Default::default()
+        });
+        assert!(
+            one.contains("/sys/block/") && !one.contains("/proc/loadavg") && !one.contains("ps -e")
+        );
+    }
     #[test]
     fn parses_linux_counters_without_double_counting_guest_and_rejects_bad_output() {
         let input = b"YUUTERM_STATS_V2\ncpu 10 0 20 60 10 0 0 0 8 0\nMemTotal: 1000 kB\nMemAvailable: 250 kB\n/dev/root 1000 600 350 64% /\nUPTIME 259200.5 1.0\nHOST fixture-host\nKERNEL Linux 6.8.0 x86_64\nOS PRETTY_NAME=\"Debian GNU/Linux 13\"\nYUUTERM_NET\n lo: 999 0 0 0 0 0 0 0 999 0 0 0 0 0 0 0\n eth0: 1000 0 0 0 0 0 0 0 2000 0 0 0 0 0 0 0\n eth1: 3000 0 0 0 0 0 0 0 4000 0 0 0 0 0 0 0\nYUUTERM_ROUTE\neth1 00000000 0100007F 0003 0 0 100 00000000\n";

@@ -3,6 +3,8 @@ param(
     [string]$Scope = 'logging',
     [switch]$SkipBuild,
     [switch]$MobaImport,
+    [ValidateSet('RoyalTS.csv','mRemoteNG.xml','MobaXterm.ini')]
+    [string]$ImportFixture,
     [string]$BinaryPath
 )
 $ErrorActionPreference = 'Stop'
@@ -12,7 +14,7 @@ $app = $null
 $second = $null
 $fixture = $null
 $savedPath = $env:PATH
-$names = @('YUUTERM_FIXTURE_LINKS', 'YUUTERM_FIXTURE_NAVIGATION', 'YUUTERM_CAPTURE_SCOPE', 'YUUTERM_CAPTURE_PROFILE', 'YUUTERM_CAPTURE', 'YUUTERM_CAPTURE_REPORT', 'YUUTERM_CAPTURE_MOBA_IMPORT', 'APPDATA', 'LOCALAPPDATA', 'WEBVIEW2_USER_DATA_FOLDER')
+$names = @('YUUTERM_FIXTURE_LINKS', 'YUUTERM_FIXTURE_NAVIGATION', 'YUUTERM_CAPTURE_SCOPE', 'YUUTERM_CAPTURE_PROFILE', 'YUUTERM_CAPTURE', 'YUUTERM_CAPTURE_REPORT', 'YUUTERM_CAPTURE_EXTERNAL_IMPORT', 'APPDATA', 'LOCALAPPDATA', 'WEBVIEW2_USER_DATA_FOLDER')
 $saved = @{}
 foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 Push-Location $root
@@ -25,11 +27,12 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'SSH fixture build failed' }
     }
     New-Item -ItemType Directory -Path $folder | Out-Null
-    if ($MobaImport) {
-        if ($Scope -ne 'transfer') { throw 'MobaImport requires the transfer scope' }
-        Copy-Item (Join-Path $root 'crates/yuuterm-core/tests/fixtures/MobaXterm.ini') (Join-Path $folder 'moba-import.ini')
-        $env:YUUTERM_CAPTURE_MOBA_IMPORT = '1'
-    } else { Remove-Item Env:YUUTERM_CAPTURE_MOBA_IMPORT -ErrorAction SilentlyContinue }
+    if ($MobaImport -or $ImportFixture) {
+        if ($Scope -ne 'transfer') { throw 'Import fixtures require the transfer scope' }
+        if ($MobaImport) { $ImportFixture = 'MobaXterm.ini' }
+        Copy-Item (Join-Path $root "crates/yuuterm-core/tests/fixtures/$ImportFixture") (Join-Path $folder 'session-import.fixture')
+        $env:YUUTERM_CAPTURE_EXTERNAL_IMPORT = '1'
+    } else { Remove-Item Env:YUUTERM_CAPTURE_EXTERNAL_IMPORT -ErrorAction SilentlyContinue }
     if(-not $BinaryPath){$BinaryPath=Join-Path $root 'target/debug/yuuterm-desktop.exe'}
     Copy-Item -LiteralPath $BinaryPath (Join-Path $folder 'app.exe')
     Copy-Item target/debug/examples/ui_fixture.exe (Join-Path $folder 'fixture.exe')

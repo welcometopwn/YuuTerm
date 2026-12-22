@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  defaultStatistics,
+  sessionStatistics,
+  moveMetric,
+  counterRate,
   memoryPair,
   networkRate,
   statisticsEnabled,
@@ -39,4 +43,62 @@ test("failed statistics samples back off but keep polling", () => {
   assert.equal(statisticsRetryDelay(6, 1000), 30000);
   assert.equal(statisticsRetryDelay(500, 1000), 30000);
   assert.equal(statisticsRetryDelay(1, 5000), 5000);
+});
+
+test("statistics inherit the full layout, keep legacy exclusions and isolate overrides", () => {
+  const global = {
+    ...defaultStatistics,
+    interval: 10,
+    compact: true,
+    enabled: false,
+  };
+  const profile = { statistics_enabled: null };
+  assert.deepEqual(sessionStatistics(global, profile), global);
+  const legacy = sessionStatistics(global, {
+    ...profile,
+    statistics_hidden: ["Memory"],
+  });
+  assert.ok(!legacy.enabled && !legacy.metrics.includes("Memory"));
+  const custom = { ...defaultStatistics, interval: 5 };
+  assert.deepEqual(
+    sessionStatistics(global, {
+      statistics_enabled: true,
+      statistics_custom: custom,
+    }),
+    custom,
+  );
+  assert.deepEqual(
+    sessionStatistics(global, {
+      statistics_enabled: null,
+      statistics_custom: custom,
+    }),
+    global,
+  );
+  assert.equal(
+    sessionStatistics(global, {
+      statistics_enabled: false,
+      statistics_custom: custom,
+    }).enabled,
+    false,
+  );
+});
+test("metric moves preserve order and leave defaults intact", () => {
+  const items = defaultStatistics.metrics;
+  assert.deepEqual(moveMetric(items, 0, 2).slice(0, 3), [
+    "Cpu",
+    "Memory",
+    "Host",
+  ]);
+  assert.equal(moveMetric(items, 2, -1), items);
+  assert.equal(items[0], "Host");
+});
+test("auto units scale rates and counters never turn resets into traffic", () => {
+  assert.equal(networkRate(42, "Auto"), "42 B/s");
+  assert.equal(networkRate(1234, "Auto"), "1.2 kB/s");
+  assert.equal(networkRate(1250000, "Auto"), "1.25 MB/s");
+  assert.equal(networkRate(2e9, "Auto"), "2.00 GB/s");
+  assert.equal(counterRate(100, 300, 2), 100);
+  assert.equal(counterRate(300, 100, 2), null);
+  assert.equal(counterRate(null, 100, 2), null);
+  assert.equal(counterRate(0, 100, 0), null);
 });

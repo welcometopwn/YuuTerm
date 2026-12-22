@@ -33,8 +33,41 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-pub(crate) fn command() -> String {
-    let utf16: Vec<u8> = SCRIPT.encode_utf16().flat_map(u16::to_le_bytes).collect();
+pub(crate) fn command(extras: super::Extras) -> String {
+    let mut script = SCRIPT.to_owned();
+    if extras.processes {
+        script.push_str(
+            r#"
+"PROCS $($o.NumberOfProcesses)""#,
+        );
+    }
+    if extras.swap {
+        script.push_str(
+            r#"
+"SwapTotal: $($o.SizeStoredInPagingFiles)"
+"SwapFree: $($o.FreeSpaceInPagingFiles)""#,
+        );
+    }
+    if extras.network {
+        script.push_str(r#"
+try {
+$n=[Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.OperationalStatus -eq 'Up' -and $_.GetIPProperties().GatewayAddresses.Count -gt 0 } | Select-Object -First 1
+if ($n) {
+$c=$n.GetIPStatistics()
+"NET $($c.BytesReceived) $($c.BytesSent) $($n.Name)"
+}
+} catch {}"#);
+    }
+    if extras.io {
+        script.push_str(
+            r#"
+try {
+$i=Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter "Name='_Total'"
+"IO $($i.DiskReadBytesPersec) $($i.DiskWriteBytesPersec)"
+} catch {}"#,
+        );
+    }
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     format!(
         "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}",
         base64(&utf16)
@@ -86,15 +119,26 @@ pub(crate) fn parse(bytes: &[u8], request_ms: f64) -> Result<Sample> {
         mem_total > 0 && mem_free <= mem_total && disk[1] <= disk[0] && !hostname.is_empty(),
         "Invalid Windows statistics"
     );
-    let disk_used_percent = (100 * (disk[0] - disk[1]))
-        .checked_div(disk[0])
+    let disk_used_percent = (100 * u128::from(disk[0] - disk[1]))
+        .checked_div(u128::from(disk[0]))
         .unwrap_or(0) as u32;
     let kib = |v: u64| {
         v.checked_mul(1024)
             .ok_or_else(|| anyhow::anyhow!("Memory counter overflow"))
     };
+    let network = lines.find_map(|line| {
+        let mut fields = line.strip_prefix("NET ")?.splitn(3, ' ');
+        let rx = fields.next()?.parse::<u64>().ok()?;
+        let tx = fields.next()?.parse::<u64>().ok()?;
+        let name = fields.next()?.trim();
+        (!name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control))
+            .then_some((rx, tx, name))
+    });
     Ok(Sample {
         request_ms,
+        additional: super::additional(&text),
+        disk_free_bytes: disk[1],
+        disk_used_bytes: disk[0] - disk[1],
         // Win32_PerfRawData idle time against the 100 ns timestamp: the UI's
         // 1 - Δidle/Δtotal gives the CPU usage like /proc/stat.
         cpu_total: cpu[0],
@@ -113,9 +157,9 @@ pub(crate) fn parse(bytes: &[u8], request_ms: f64) -> Result<Sample> {
         hostname,
         os,
         kernel,
-        interface: None,
-        rx_bytes: None,
-        tx_bytes: None,
+        interface: network.map(|(_, _, name)| name.to_owned()),
+        rx_bytes: network.map(|(rx, _, _)| rx),
+        tx_bytes: network.map(|(_, tx, _)| tx),
     })
 }
 
@@ -130,7 +174,7 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-        assert!(command().starts_with("powershell.exe -NoLogo"));
+        assert!(command(Default::default()).starts_with("powershell.exe -NoLogo"));
     }
 
     #[test]
@@ -143,6 +187,15 @@ mod tests {
         assert_eq!(s.disk_used_percent, 75);
         assert_eq!((s.cpu_total, s.cpu_idle), (133000000000, 120000000000));
         assert_eq!(s.interface, None);
+        let extended = [
+            out.as_slice(),
+            b"NET 100 200 Ethernet 2\r\nIO 12 23\r\nPROCS 123\r\n",
+        ]
+        .concat();
+        let data = parse(&extended, 1.0).unwrap();
+        assert_eq!(data.interface.as_deref(), Some("Ethernet 2"));
+        assert_eq!(data.rx_bytes, Some(100));
+        assert_eq!(data.additional.processes, Some(123));
     }
 
     #[test]

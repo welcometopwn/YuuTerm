@@ -1856,15 +1856,15 @@ async function checkStatisticsSettings(
     () =>
       field("Show host statistics by default").checked &&
       field("Network rate unit").value === "Megabytes" &&
-      document.querySelectorAll('.preferences [role="tab"]').length === 6,
-    "Global Settings has six sections, statistics enabled by default and MB/s selected",
+      document.querySelectorAll('.preferences [role="tab"]').length === 7,
+    "Global Settings has seven sections, statistics enabled by default and MB/s selected",
   );
   unit("Kilobytes");
   await until(
     () =>
-      Array.from(document.querySelectorAll(".stat-download strong")).some((e) =>
-        e.textContent?.includes("kB/s"),
-      ),
+      Array.from(
+        document.querySelectorAll(".session-statistics .stat-download strong"),
+      ).some((e) => e.textContent?.includes("kB/s")),
     "Network units preview in existing live panes without reconnecting",
   );
   field("Show host statistics by default").click();
@@ -1898,9 +1898,20 @@ async function checkStatisticsSettings(
     "Explicit Save persists global statistics off",
   );
   await edit();
-  if (field("Show session host statistics").checked)
+  if (button("Global").getAttribute("aria-pressed") !== "true")
     throw new Error("Session did not inherit global off");
-  field("Show session host statistics").click();
+  button("Custom").click();
+  await pause();
+  const choice = field("Metric preset");
+  choice.value = "Detailed";
+  choice.dispatchEvent(new Event("change", { bubbles: true }));
+  await pause();
+  const threshold = field("RAM warning threshold");
+  Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value",
+  )!.set!.call(threshold, "60");
+  threshold.dispatchEvent(new Event("input", { bubbles: true }));
   await pause();
   button("Save session").click();
   await until(
@@ -1918,8 +1929,23 @@ async function checkStatisticsSettings(
         ?.textContent?.includes("Mbit/s") === true,
     "Saved megabit units apply to a session override",
   );
+  await until(() => {
+    const value = (key: string) =>
+      document.querySelector(".session-statistics .stat-" + key)?.textContent;
+    return (
+      value("temp") === "52.0 °C" &&
+      value("load") === "0.25 / 0.50 / 0.75" &&
+      value("count") === "101" &&
+      value("interface") === "eth0" &&
+      value("swap") === "25%" &&
+      value("io")?.includes("B/s") === true &&
+      value("os") === "Debian GNU/Linux 13" &&
+      value("kernel") === "Linux 6.8.0 x86_64" &&
+      !!document.querySelector(".session-statistics .stat-memory.stat-warning")
+    );
+  }, "Detailed metrics and a saved RAM threshold reach the live SSH bar");
   await edit();
-  field("Show session host statistics").click();
+  button("Off").click();
   await pause();
   button("Save session").click();
   await until(
@@ -1940,7 +1966,23 @@ async function checkStatisticsSettings(
     "Explicit session off survives enabling the global default",
   );
   await edit();
-  button("Use global setting").click();
+  button("Global").click();
+  await pause();
+  await until(
+    () =>
+      field("Metric preset").disabled &&
+      field("Metric preset").value === "Standard",
+    "Global mode follows the saved default layout",
+  );
+  button("Custom").click();
+  await pause();
+  await until(
+    () =>
+      field("Metric preset").value === "Detailed" &&
+      field("RAM warning threshold").value === "60",
+    "Custom layout and thresholds survive Off and Global",
+  );
+  button("Global").click();
   await pause();
   button("Save session").click();
   await until(

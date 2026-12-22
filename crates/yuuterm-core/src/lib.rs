@@ -3,6 +3,7 @@ pub mod broadcast;
 pub mod config;
 mod gateway;
 pub use gateway::*;
+mod connection_import;
 pub mod highlight_import;
 pub mod instance;
 pub mod mobaxterm;
@@ -103,6 +104,8 @@ pub struct Profile {
     pub statistics_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub statistics_hidden: Vec<StatisticsItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statistics_custom: Option<config::StatisticsSettings>,
     #[serde(default)]
     pub logging: LoggingSettings,
     #[serde(default)]
@@ -217,6 +220,14 @@ pub enum StatisticsItem {
     Uptime,
     Disk,
     Latency,
+    Temperature,
+    Load,
+    Swap,
+    DiskIo,
+    Interface,
+    Processes,
+    Os,
+    Kernel,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -442,6 +453,7 @@ impl Default for Profile {
             tab: None,
             statistics_enabled: None,
             statistics_hidden: Vec::new(),
+            statistics_custom: None,
             logging: LoggingSettings::default(),
             ssh: SshSettings::default(),
             telnet: TelnetSettings::default(),
@@ -565,6 +577,9 @@ impl Profile {
                 || !c.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
         }) {
             return Err("Text color must be #RRGGBB.");
+        }
+        if let Some(settings) = &self.statistics_custom {
+            settings.validate()?;
         }
         if self.statistics_hidden.len() > 16 {
             return Err("Too many hidden statistics.");

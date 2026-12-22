@@ -172,7 +172,8 @@ export async function checkTransfer(
     "profiles_import_preview",
   );
   const moba = probe.format === "MobaXterm";
-  const additions = moba ? 5 : 0;
+  const external = ["Royal TS", "mRemoteNG"].includes(probe.format);
+  const additions = moba ? 5 : external ? 4 : 0;
   await invoke("profiles_import_cancel", { token: probe.token });
   await menu("Import…");
   await until(
@@ -181,7 +182,24 @@ export async function checkTransfer(
       additions,
     "Actual import file is parsed into reviewed additions",
   );
-  if (!moba) {
+  if (external) {
+    const preview = document.querySelector("dialog[open]")!.textContent!;
+    if (
+      !preview.includes("Team / Lab") ||
+      !preview.includes(probe.format) ||
+      preview.includes("fixture-secret")
+    )
+      throw new Error("Unexpected external session preview");
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await invoke("capture_still", {
+      name: probe.format === "Royal TS" ? "royal-import" : "mremote-import",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    checks.push(
+      "External preview shows the source and nested group without passwords",
+    );
+  }
+  if (!moba && !external) {
     await until(
       () => !!document.querySelector('[aria-label="Duplicate import entries"]'),
       "Exported existing sessions are reported as duplicates",
@@ -260,7 +278,7 @@ export async function checkTransfer(
       .some(
         (p) =>
           p.id <= 4 ||
-          (!moba && !p.name.endsWith(" (imported)")) ||
+          (!moba && !external && !p.name.endsWith(" (imported)")) ||
           p.logging.enabled ||
           p.logging.file,
       )
@@ -311,7 +329,7 @@ export async function checkTransfer(
       document.querySelectorAll(".session-import-list details").length === 0 &&
       document
         .querySelector('[aria-label="Duplicate import entries"]')
-        ?.textContent?.includes("5 duplicate") === true,
+        ?.textContent?.includes(`${additions} duplicate`) === true,
     "Repeated import skips every already imported session",
   );
   if (
