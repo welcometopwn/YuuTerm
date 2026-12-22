@@ -5,7 +5,6 @@ use yuuterm_core::{
     config::{self, Preferences},
 };
 
-/// Stores a bookmark's new saved-password identity (local metadata only).
 pub(super) fn persist_credential_id(
     state: &Backend,
     profile_id: u64,
@@ -94,8 +93,6 @@ pub(super) async fn forget_saved_password(
     Ok(candidate)
 }
 
-/// Deletes a session bookmark and its saved password. The UI closes its tab
-/// first; a still-running connection is refused.
 #[tauri::command]
 pub(super) fn delete_profile(
     window: WebviewWindow,
@@ -184,7 +181,6 @@ pub(super) fn plan_profile_save(
             .iter_mut()
             .find(|p| p.id == profile.id)
             .ok_or("Session no longer exists")?;
-        // The saved-password identity is backend-owned local metadata.
         profile.credential_id = old.credential_id.clone();
         if !credentials::same_destination(old, &profile) {
             // A changed destination or account never reuses the old password.

@@ -6,10 +6,6 @@ use yuuterm_core::{Profile, config::Preferences};
 /// password when the window closes.
 pub(super) static RDP_FIXTURE: Mutex<Vec<Profile>> = Mutex::new(Vec::new());
 
-/// Capture builds only: one RDP bookmark for the disposable test target that the
-/// test script names (scripts/Test-RdpProduction.ps1). Its password becomes the
-/// bookmark's saved password under a fresh identity, so connects exercise the
-/// production saved-credential path without a prompt. Never in shipping builds.
 pub(super) fn rdp_fixture() -> Result<Config, Box<dyn std::error::Error>> {
     let var = |name: &str| std::env::var(name).map_err(|_| format!("{name} missing"));
     if std::env::var_os("LOCALAPPDATA")
@@ -27,7 +23,6 @@ pub(super) fn rdp_fixture() -> Result<Config, Box<dyn std::error::Error>> {
         ..Default::default()
     };
     profile.gateways = gateway_capture::hops();
-    // Optional audio mode for audio-redirection checks.
     if let Ok(audio) = std::env::var("YUUTERM_RDP_FIXTURE_AUDIO") {
         profile.rdp.audio = match audio.as_str() {
             "Local" => yuuterm_core::RdpAudio::Local,
@@ -43,9 +38,6 @@ pub(super) fn rdp_fixture() -> Result<Config, Box<dyn std::error::Error>> {
         }
         _ => {}
     }
-    // "ssh-password": the same host and account as an SSH bookmark with
-    // password sign-in (Windows OpenSSH on the test host).
-    // "ssh-two": two such bookmarks, both connected at once.
     let two = std::env::var("YUUTERM_CAPTURE_SCOPE").as_deref() == Ok("ssh-two");
     if two || std::env::var("YUUTERM_CAPTURE_SCOPE").as_deref() == Ok("ssh-password") {
         profile.name = "SSH password fixture".into();
@@ -66,7 +58,6 @@ pub(super) fn rdp_fixture() -> Result<Config, Box<dyn std::error::Error>> {
         });
     }
     let mut password = zeroize::Zeroizing::new(var("YUUTERM_RDP_FIXTURE_PASSWORD")?);
-    // "rdp-refused" saves a wrong password to observe the refusal path.
     if std::env::var("YUUTERM_CAPTURE_SCOPE").as_deref() == Ok("rdp-refused") {
         password.push_str("-wrong");
     }
@@ -118,7 +109,6 @@ pub(super) fn rdp_fixture() -> Result<Config, Box<dyn std::error::Error>> {
     })
 }
 
-/// Capture builds only: one Windows PowerShell bookmark starting in C:\Windows.
 pub(super) fn local_fixture() -> Result<Config, Box<dyn std::error::Error>> {
     if std::env::var_os("LOCALAPPDATA")
         .is_none_or(|v| !v.to_string_lossy().contains("local-terminal-"))
