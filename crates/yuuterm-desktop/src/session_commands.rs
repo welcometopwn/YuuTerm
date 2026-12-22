@@ -66,6 +66,7 @@ pub(super) async fn session_statistics(
     window: WebviewWindow,
     state: State<'_, Backend>,
     id: u64,
+    extras: Option<yuuterm_ssh::statistics::Extras>,
 ) -> Result<yuuterm_ssh::statistics::Sample, String> {
     main_only(&window)?;
     let (reply, received) = tokio::sync::oneshot::channel();
@@ -79,7 +80,9 @@ pub(super) async fn session_statistics(
         {
             return Err("Statistics require an active SSH session".into());
         }
-        session.live.send(Command::Statistics(reply))?;
+        session
+            .live
+            .send(Command::Statistics(extras.unwrap_or_default(), reply))?;
     }
     tokio::time::timeout(std::time::Duration::from_secs(8), received)
         .await

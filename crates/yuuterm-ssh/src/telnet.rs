@@ -344,7 +344,7 @@ pub(crate) async fn run(
                 Some(Command::Scroll(delta))=>{if output.is_none(){terminal.scroll(delta);state.send_modify(|s|s.terminal=terminal.view());wake();}},
                 Some(Command::Browse(_))=>{state.send_modify(|s|s.files_status="File browsing is unavailable for TELNET".into());wake();},
                 Some(Command::Processes(reply))=>{let _=reply.send(Err("Host processes require SSH".into()));},
-                Some(Command::Statistics(reply))=>{let _=reply.send(Err("Host statistics require SSH".into()));},
+                Some(Command::Statistics(_, reply))=>{let _=reply.send(Err("Host statistics require SSH".into()));},
                 Some(Command::ToolsProbe(reply))=>{let _=reply.send(Err("Remote tools require SSH".into()));},
                 Some(Command::FolderSizes{reply,..})=>{let _=reply.send(Err("Folder sizes require SSH".into()));},
                 Some(Command::CancelFolderSizes)=>{},

@@ -139,7 +139,17 @@ impl server::Handler for SshFixture {
             s.close(id)?;
             return Ok(());
         }
-        if command != yuuterm_ssh::statistics::COMMAND.as_bytes() {
+        let extended = command
+            == yuuterm_ssh::statistics::command(yuuterm_ssh::statistics::Extras {
+                load: true,
+                swap: true,
+                processes: true,
+                temperature: true,
+                io: true,
+                network: true,
+            })
+            .as_bytes();
+        if !extended && command != yuuterm_ssh::statistics::COMMAND.as_bytes() {
             s.channel_failure(id)?;
             s.close(id)?;
             return Ok(());
@@ -158,7 +168,14 @@ impl server::Handler for SshFixture {
         let idle = 500 + self.stats_count * 80;
         let rx = 100_000 + self.stats_count * 2048;
         let tx = 200_000 + self.stats_count * 1024;
-        s.data(id, format!("YUUTERM_STATS_V2\ncpu {user} 0 100 {idle} 0 0 0 0 0 0\nMemTotal: 4194304 kB\nMemAvailable: 1048576 kB\n/dev/fixture 1000 600 350 64% /\nUPTIME 259200.5 1.0\nHOST fixture-host\nKERNEL Linux 6.8.0 x86_64\nOS PRETTY_NAME=\"Debian GNU/Linux 13\"\nYUUTERM_NET\nInter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n eth0: {rx} 0 0 0 0 0 0 0 {tx} 0 0 0 0 0 0 0\nYUUTERM_ROUTE\nIface Destination Gateway Flags RefCnt Use Metric Mask\neth0 00000000 0100007F 0003 0 0 100 00000000\n").into_bytes())?;
+        let extra = if extended {
+            format!(
+                "LOAD 0.25 0.50 0.75\nTEMP 52000\nSwapTotal: 4000 kB\nSwapFree: 3000 kB\nPROCS 101\nIO {rx} {tx}\n"
+            )
+        } else {
+            String::new()
+        };
+        s.data(id, format!("YUUTERM_STATS_V2\ncpu {user} 0 100 {idle} 0 0 0 0 0 0\nMemTotal: 4194304 kB\nMemAvailable: 1048576 kB\n/dev/fixture 1000 600 350 64% /\nUPTIME 259200.5 1.0\nHOST fixture-host\nKERNEL Linux 6.8.0 x86_64\nOS PRETTY_NAME=\"Debian GNU/Linux 13\"\nYUUTERM_NET\nInter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n eth0: {rx} 0 0 0 0 0 0 0 {tx} 0 0 0 0 0 0 0\nYUUTERM_ROUTE\nIface Destination Gateway Flags RefCnt Use Metric Mask\neth0 00000000 0100007F 0003 0 0 100 00000000\n{extra}").into_bytes())?;
         s.exit_status_request(id, 0)?;
         s.eof(id)?;
         s.close(id)?;

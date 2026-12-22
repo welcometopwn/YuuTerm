@@ -233,6 +233,8 @@ export async function checkDialogLayout(
     document.getElementById(`settings-tab-${name}`)!.click();
     await pause();
     const panel = document.getElementById(`settings-panel-${name}`)!;
+    if (name === "statistics" && keepOpen === "settings")
+      await still("statistics-global");
     if (name === "notifications" && keepOpen === "settings")
       await still("notifications");
     if (!fits() || panel.scrollWidth > panel.clientWidth + 1)
@@ -328,6 +330,31 @@ export async function checkDialogLayout(
     document.getElementById(`session-tab-${name}`)!.click();
     await pause();
     const panel = document.getElementById("session-panel-" + name)!;
+    if (name === "statistics") {
+      const mode = (text: string) =>
+        Array.from(
+          panel.querySelectorAll<HTMLButtonElement>(".stats-mode button"),
+        ).find((b) => b.textContent === text)!;
+      await until(
+        () => mode("Global").getAttribute("aria-pressed") === "true",
+        "Session inherits statistics",
+      );
+      await still("statistics-inherited");
+      mode("Custom").click();
+      await pause();
+      await still("statistics-session");
+      const grip = panel.querySelector<HTMLButtonElement>(".stats-grip")!;
+      key(grip, "ArrowRight");
+      await until(
+        () =>
+          panel
+            .querySelector(".stats-preview > span")
+            ?.classList.contains("stat-cpu") === true,
+        "Moving a metric reorders the preview",
+      );
+      mode("Global").click();
+      await pause();
+    }
     if (name === "gateway") {
       const proxy = panel.querySelector<HTMLSelectElement>(
         ".gateway-settings select",

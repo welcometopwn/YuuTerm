@@ -125,7 +125,10 @@ pub enum Command {
     /// SERIAL only: drive the line low for a fixed break pulse.
     Break(oneshot::Sender<Result<(), String>>),
     Browse(String),
-    Statistics(oneshot::Sender<Result<statistics::Sample, String>>),
+    Statistics(
+        statistics::Extras,
+        oneshot::Sender<Result<statistics::Sample, String>>,
+    ),
     Processes(oneshot::Sender<Result<Vec<statistics::Process>, String>>),
     ToolsProbe(oneshot::Sender<Result<tools::Probe, String>>),
     /// A new request cancels the previous one for this connection.

@@ -623,13 +623,13 @@ pub(crate) async fn run(
                     channel.window_change(cols.into(),rows.into(),0,0).await?;
                 }
                 Some(Command::Scroll(delta)) => { if output.is_none() { terminal.scroll(delta); dirty = true; } }
-                Some(Command::Statistics(reply)) => {
+                Some(Command::Statistics(extras, reply)) => {
                     if let Ok(slot) = stats_slot.clone().try_acquire_owned() {
                         let connection = connection.clone();
                         let windows_host = windows_host.clone();
                         tasks.spawn(async move {
                             let _slot = slot;
-                            let result = read_statistics(&connection, &windows_host).await.map_err(|e| format!("{e:#}"));
+                            let result = read_statistics(&connection, &windows_host, extras).await.map_err(|e| format!("{e:#}"));
                             let _ = reply.send(result);
                         });
                     } else { let _ = reply.send(Err("Statistics request already in progress".into())); }
@@ -704,17 +704,20 @@ pub(crate) async fn run(
 async fn read_statistics(
     connection: &client::Handle<Handler>,
     windows_host: &std::sync::atomic::AtomicBool,
+    extras: crate::statistics::Extras,
 ) -> Result<crate::statistics::Sample> {
     use std::sync::atomic::Ordering;
     let windows = || async {
-        let (data, request_ms) = read_metrics(connection, MetricCommand::WindowsStatistics).await?;
+        let (data, request_ms) =
+            read_metrics(connection, MetricCommand::WindowsStatistics(extras)).await?;
         crate::statistics::windows::parse(&data, request_ms)
     };
     if windows_host.load(Ordering::Relaxed) {
         return windows().await;
     }
     let linux = async {
-        let (data, request_ms) = read_metrics(connection, MetricCommand::Statistics).await?;
+        let (data, request_ms) =
+            read_metrics(connection, MetricCommand::Statistics(extras)).await?;
         crate::statistics::parse(&data, request_ms)
     }
     .await;
@@ -731,8 +734,8 @@ async fn read_statistics(
 }
 
 enum MetricCommand {
-    Statistics,
-    WindowsStatistics,
+    Statistics(crate::statistics::Extras),
+    WindowsStatistics(crate::statistics::Extras),
     Processes,
 }
 
@@ -740,13 +743,16 @@ async fn read_metrics(
     connection: &client::Handle<Handler>,
     command: MetricCommand,
 ) -> Result<(Vec<u8>, f64)> {
-    let windows_command;
+    let sample_command;
     // PowerShell starts slower than sh; give it longer.
     let (command, limit, deadline) = match command {
-        MetricCommand::Statistics => (crate::statistics::COMMAND, 16384, 3),
-        MetricCommand::WindowsStatistics => {
-            windows_command = crate::statistics::windows::command();
-            (windows_command.as_str(), 16384, 8)
+        MetricCommand::Statistics(extras) => {
+            sample_command = crate::statistics::command(extras);
+            (sample_command.as_str(), 16384, 3)
+        }
+        MetricCommand::WindowsStatistics(extras) => {
+            sample_command = crate::statistics::windows::command(extras);
+            (sample_command.as_str(), 16384, 8)
         }
         MetricCommand::Processes => (crate::statistics::PROCESSES_COMMAND, 4096, 3),
     };

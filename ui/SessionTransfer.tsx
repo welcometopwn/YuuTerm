@@ -219,31 +219,35 @@ export function SessionTransfer({
                 </>
               ) : (
                 <p>
-                  Add {preview?.profiles.length} sessions. Existing sessions
-                  stay unchanged; existing sessions and duplicates are skipped.
-                  Nothing connects automatically.
+                  Add {plural(preview?.profiles.length ?? 0, "session")}.
+                  Existing sessions stay unchanged. Nothing connects
+                  automatically.
                 </p>
               )}
               {!!preview?.duplicates && (
                 <p aria-label="Duplicate import entries">
-                  {preview.duplicates} duplicate sessions skipped.
+                  {plural(preview.duplicates, "duplicate session")} skipped.
                 </p>
               )}
-              {!settingsOnly && (
+              {preview &&
+              ["MobaXterm", "Royal TS", "mRemoteNG"].includes(
+                preview.format,
+              ) ? (
                 <p>
-                  Imported sessions have automatic logging turned off. Local
-                  key/config paths may need updating on this computer. Host keys
-                  must be verified when connecting.
+                  {preview.format} folders become groups. Only connection
+                  metadata is imported. Review credentials, keys, gateways and
+                  proxies before connecting. SSH uses the Windows agent and
+                  requires host key verification. VNC requires validated TLS.
+                  Automatic logging is off.
                 </p>
-              )}
-              {preview?.format === "MobaXterm" && (
-                <p>
-                  MobaXterm metadata only. Nested folders become groups joined
-                  with /. Invalid or oversized groups are listed as skipped.
-                  Commands, credentials, keys, gateways, proxies, forwarding and
-                  display settings are discarded. SSH uses the Windows agent;
-                  VNC requires validated TLS. Review settings before connecting.
-                </p>
+              ) : (
+                !settingsOnly && (
+                  <p>
+                    Imported sessions have automatic logging turned off. Local
+                    key/config paths may need updating on this computer. Host
+                    keys must be verified when connecting.
+                  </p>
+                )
               )}
               <div
                 hidden={settingsOnly}
@@ -287,7 +291,11 @@ export function SessionTransfer({
                 ))}
                 {!!preview?.skipped.length && (
                   <section aria-label="Skipped import entries">
-                    <h4>{preview.skipped.length} entries skipped</h4>
+                    <h4>
+                      {preview.skipped.length}{" "}
+                      {preview.skipped.length === 1 ? "entry" : "entries"}{" "}
+                      skipped
+                    </h4>
                     {preview.skipped.map((s) => (
                       <p key={s.line}>
                         Line {s.line}: {s.reason}

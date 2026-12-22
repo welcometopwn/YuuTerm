@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mrng:Connections xmlns:mrng="http://mremoteng.org" FullFileEncryption="false">
+  <Node Type="Container" Name="Team" Username="demo" Protocol="SSH2" Port="2222">
+    <Node Type="Container" Name="Lab" InheritUsername="true" InheritProtocol="true" InheritPort="true">
+      <Node Type="Connection" Name="Build &amp; test" Hostname="build.test" InheritProtocol="true" InheritPort="true" InheritUsername="true" Password="fixture-secret"/>
+    </Node>
+    <Node Type="Connection" Name="Desktop" Hostname="desktop.test" Protocol="RDP" Domain="LAB" Username="demo"/>
+    <Node Type="Connection" Name="Console" Hostname="console.test" Protocol="VNC"/>
+  </Node>
+  <Node Type="Connection" Name="Switch" Hostname="switch.test" Protocol="Telnet"/>
+  <Node Type="Connection" Name="Website" Hostname="example.test" Protocol="HTTP"/>
+</mrng:Connections>

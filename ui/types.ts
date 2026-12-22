@@ -48,6 +48,7 @@ export interface Profile {
   font_color?: string | null;
   statistics_enabled: boolean | null;
   statistics_hidden?: StatisticsItem[];
+  statistics_custom?: StatisticsSettings | null;
   logging: {
     enabled: boolean;
     file: string;
@@ -176,7 +177,13 @@ export interface CommandCategory {
 }
 export interface StatisticsSettings {
   enabled: boolean;
-  network_unit: "Megabytes" | "Kilobytes" | "Megabits";
+  network_unit: "Megabytes" | "Kilobytes" | "Megabits" | "Auto";
+  metrics: StatisticsItem[];
+  interval: number;
+  compact: boolean;
+  memory: "Pair" | "Percent" | "Both";
+  disk: "UsedPercent" | "FreePercent" | "UsedSize" | "FreeSize";
+  warnings: (number | null)[];
 }
 export interface Highlighting {
   enabled: boolean;
@@ -266,6 +273,14 @@ export const statisticsItems = [
   ["Uptime", "Uptime"],
   ["Disk", "Disk"],
   ["Latency", "Latency"],
+  ["Temperature", "CPU temperature"],
+  ["Load", "Load average"],
+  ["Swap", "Swap"],
+  ["DiskIo", "Disk read / write"],
+  ["Interface", "Network interface"],
+  ["Processes", "Processes"],
+  ["Os", "Operating system"],
+  ["Kernel", "Kernel"],
 ] as const;
 export type StatisticsItem = (typeof statisticsItems)[number][0];
 export type RdpToolsSignIn = "Password" | "Agent" | "KeyFile";

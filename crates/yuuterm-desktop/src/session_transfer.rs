@@ -31,8 +31,8 @@ fn fixture_file(fixture: bool, importing: bool) -> Result<Option<PathBuf>, Strin
     if cfg!(feature = "capture") && fixture {
         let base = std::env::var("YUUTERM_CAPTURE_PROFILE").map_err(|_| "Fixture path missing")?;
         return Ok(Some(PathBuf::from(base).with_file_name(
-            if importing && std::env::var_os("YUUTERM_CAPTURE_MOBA_IMPORT").is_some() {
-                "moba-import.ini"
+            if importing && std::env::var_os("YUUTERM_CAPTURE_EXTERNAL_IMPORT").is_some() {
+                "session-import.fixture"
             } else {
                 "session-export.json"
             },
@@ -110,9 +110,13 @@ pub async fn profiles_import_preview(
                 .set_parent(&window)
                 .set_title("Import")
                 .add_filter(
-                    "YuuTerm backup, YuuTerm or MobaXterm sessions",
-                    &["ytbackup", "json", "mxtsessions", "ini"],
+                    "All supported session files",
+                    &["ytbackup", "json", "mxtsessions", "ini", "xml", "csv"],
                 )
+                .add_filter("YuuTerm sessions and backups", &["ytbackup", "json"])
+                .add_filter("MobaXterm bookmarks", &["mxtsessions", "ini"])
+                .add_filter("Royal TS export", &["csv"])
+                .add_filter("mRemoteNG connections", &["xml"])
                 .pick_file()
                 .await
             else {

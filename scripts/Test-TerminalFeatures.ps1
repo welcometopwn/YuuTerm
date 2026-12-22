@@ -5,7 +5,7 @@ $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $folder=Join-Path $root ('target/terminal-features-'+$Scope+'-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $app=$null;$fixture=$null;$udp=$null
-$names=@('APPDATA','LOCALAPPDATA','WEBVIEW2_USER_DATA_FOLDER','YUUTERM_CAPTURE_PROFILE','YUUTERM_CAPTURE_SCOPE','YUUTERM_CAPTURE','YUUTERM_CAPTURE_REPORT','YUUTERM_CAPTURE_MOBA_IMPORT','YUUTERM_WOL_TEST_PORT')
+$names=@('APPDATA','LOCALAPPDATA','WEBVIEW2_USER_DATA_FOLDER','YUUTERM_CAPTURE_PROFILE','YUUTERM_CAPTURE_SCOPE','YUUTERM_CAPTURE','YUUTERM_CAPTURE_REPORT','YUUTERM_CAPTURE_EXTERNAL_IMPORT','YUUTERM_WOL_TEST_PORT')
 $saved=@{};foreach($name in $names){$saved[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
 Push-Location $root
 try {
@@ -19,9 +19,9 @@ try {
   $udp=[Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
   $env:YUUTERM_WOL_TEST_PORT=[string]$udp.Client.LocalEndPoint.Port
  }
- if($Scope -eq 'transfer'){Copy-Item (Join-Path $root 'crates/yuuterm-core/tests/fixtures/MobaXterm.ini') (Join-Path $folder 'moba-import.ini');$env:YUUTERM_CAPTURE_MOBA_IMPORT='1'}
- if($Scope -eq 'bookmark-groups'){Copy-Item (Join-Path $root 'crates/yuuterm-core/tests/fixtures/bookmark-groups.mxtsessions') (Join-Path $folder 'moba-import.ini');$env:YUUTERM_CAPTURE_MOBA_IMPORT='1'}
- if($Scope -eq 'serial-import'){Copy-Item (Join-Path $root 'crates/yuuterm-core/tests/fixtures/serial-variants.mxtsessions') (Join-Path $folder 'moba-import.ini');$env:YUUTERM_CAPTURE_MOBA_IMPORT='1'}
+ if($Scope -eq 'transfer'){Copy-Item (Join-Path $root 'crates/yuuterm-core/tests/fixtures/MobaXterm.ini') (Join-Path $folder 'session-import.fixture');$env:YUUTERM_CAPTURE_EXTERNAL_IMPORT='1'}
+ if($Scope -eq 'bookmark-groups'){Copy-Item (Join-Path $root 'crates/yuuterm-core/tests/fixtures/bookmark-groups.mxtsessions') (Join-Path $folder 'session-import.fixture');$env:YUUTERM_CAPTURE_EXTERNAL_IMPORT='1'}
+ if($Scope -eq 'serial-import'){Copy-Item (Join-Path $root 'crates/yuuterm-core/tests/fixtures/serial-variants.mxtsessions') (Join-Path $folder 'session-import.fixture');$env:YUUTERM_CAPTURE_EXTERNAL_IMPORT='1'}
  if($Scope -eq 'highlight-import'){Copy-Item (Join-Path $root 'crates/yuuterm-core/tests/fixtures/highlight-synthetic.msyn') (Join-Path $folder 'highlight-synthetic.msyn')}
  if(-not $BinaryPath){$BinaryPath=Join-Path $root 'target/release/yuuterm-desktop.exe'}
  Copy-Item -LiteralPath $BinaryPath (Join-Path $folder 'app.exe')

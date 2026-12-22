@@ -21,6 +21,10 @@ pub fn parse_with_icons(
     bytes: &[u8],
     icons: &std::collections::BTreeMap<u16, String>,
 ) -> Result<Import, String> {
+    parse_text(&decode(bytes)?, icons)
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> Result<String, String> {
     if bytes.len() > MAX_BYTES {
         return Err("Session import exceeds 1 MiB".into());
     }
@@ -52,6 +56,13 @@ pub fn parse_with_icons(
     if text.contains('\0') {
         return Err("Session file contains NUL bytes".into());
     }
+    Ok(text)
+}
+
+pub(crate) fn parse_text(
+    text: &str,
+    icons: &std::collections::BTreeMap<u16, String>,
+) -> Result<Import, String> {
     let mut result = Import {
         format: "MobaXterm",
         profiles: Vec::new(),

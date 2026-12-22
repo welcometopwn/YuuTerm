@@ -1,0 +1,6 @@
+Name;ObjectType;URI;Port;CredentialUsername;FolderPath;Password
+"Build; Linux";RoyalSSHConnection;build.test;2222;demo;Team\Lab;fixture-secret
+Desktop;RoyalRDSConnection;desktop.test;3389;demo;Team;fixture-secret
+Console;RoyalVNCConnection;console.test;5900;;Team;
+Switch;RoyalTelnetConnection;switch.test;23;;Network;
+Website;RoyalWebConnection;https://example.test;;;;

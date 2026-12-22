@@ -87,7 +87,7 @@ import {
   restoreSummary,
   type SavedWorkspace,
 } from "./saved-workspaces";
-import { statisticsEnabled } from "./statistics-format";
+import { defaultStatistics, sessionStatistics } from "./statistics-format";
 import { Statistics } from "./Statistics";
 import { ContextMenu, type MenuState } from "./ContextMenu";
 import {
@@ -166,7 +166,7 @@ const initial: Preferences = {
   profiles: [],
   mocha: false,
   font_size: 14,
-  statistics: { enabled: true, network_unit: "Megabytes" },
+  statistics: defaultStatistics,
   font_family: "YuuTerm JetBrains Mono",
   scrollback_lines: 500,
   highlighting: {
@@ -2550,15 +2550,11 @@ function App() {
                             <Statistics
                               key={toolsLive(id)!.id}
                               id={toolsLive(id)!.id}
-                              networkUnit={view.statistics.network_unit}
-                              hidden={[
-                                "Host",
-                                "Network",
-                                "Uptime",
-                                "Disk",
-                                "Latency",
-                              ]}
-                              intervalMs={2000}
+                              settings={{
+                                ...defaultStatistics,
+                                metrics: ["Cpu", "Memory"],
+                                interval: 2,
+                              }}
                               processes={false}
                             />
                           )
@@ -2826,16 +2822,11 @@ function App() {
                   visible &&
                   currentProtocol === "Ssh" &&
                   l.meta?.connected &&
-                  !l.meta.finished &&
-                  statisticsEnabled(
-                    p.statistics_enabled,
-                    view.statistics.enabled,
-                  ) && (
+                  !l.meta.finished && (
                     <Statistics
                       key={l.id}
                       id={l.id}
-                      networkUnit={view.statistics.network_unit}
-                      hidden={p.statistics_hidden}
+                      settings={sessionStatistics(view.statistics, p)}
                     />
                   )}
               </section>

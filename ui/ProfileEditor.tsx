@@ -1,3 +1,4 @@
+import { StatisticsEditor } from "./StatisticsEditor";
 import { useEffect, useState, type ReactNode } from "react";
 import { LogRotationSettings } from "./LogRotationSettings";
 import { GatewayEditor } from "./GatewayEditor";
@@ -13,7 +14,6 @@ import {
   type TabColor,
   rdpSettings,
   rdpShortcuts,
-  statisticsItems,
   protocolLabel,
   sessionDetail,
   type Preferences,
@@ -63,7 +63,6 @@ export function ProfileEditor({
   const globalFontSize = preferences.font_size;
   const globalFontFamily = preferences.font_family;
   const globalTextColor = theme.terminal.foreground ?? "#cdd6f4";
-  const statisticsEnabled = preferences.statistics.enabled;
   const [tab, setTab] = useState("connection");
   const [customFont, setCustomFont] = useState(
     !!p.font_family && !terminalFontChoices.includes(p.font_family),
@@ -796,55 +795,11 @@ export function ProfileEditor({
             aria-labelledby="session-tab-statistics"
             hidden={tab !== "statistics"}
           >
-            <fieldset className="session-statistics-settings settings-card">
-              <legend>Host statistics</legend>
-              <label className="check-label">
-                <input
-                  type="checkbox"
-                  aria-label="Show session host statistics"
-                  checked={p.statistics_enabled ?? statisticsEnabled}
-                  onChange={(e) =>
-                    change({ statistics_enabled: e.target.checked })
-                  }
-                />
-                Show host statistics
-              </label>
-              <div className="setting-inheritance">
-                <small>
-                  {p.statistics_enabled === null
-                    ? `Using global setting (${statisticsEnabled ? "on" : "off"})`
-                    : "Session override"}
-                </small>
-                <button
-                  disabled={p.statistics_enabled === null}
-                  onClick={() => change({ statistics_enabled: null })}
-                >
-                  Use global setting
-                </button>
-              </div>
-            </fieldset>
-            <fieldset className="settings-card">
-              <legend>Shown values</legend>
-              {statisticsItems.map(([item, label]) => (
-                <label className="check-label" key={item}>
-                  <input
-                    type="checkbox"
-                    checked={!p.statistics_hidden?.includes(item)}
-                    onChange={(e) => {
-                      const hidden = (p.statistics_hidden ?? []).filter(
-                        (h) => h !== item,
-                      );
-                      change({
-                        statistics_hidden: e.target.checked
-                          ? hidden
-                          : [...hidden, item],
-                      });
-                    }}
-                  />
-                  {label}
-                </label>
-              ))}
-            </fieldset>
+            <StatisticsEditor
+              global={preferences.statistics}
+              profile={p}
+              change={change}
+            />
           </div>
         )}
         <div
