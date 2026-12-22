@@ -785,12 +785,12 @@ impl eframe::App for YuuTerm {
                 self.capture_requested = true;
                 let close_ctx = ctx.clone();
                 ctx.request_screenshot(move |image| {
-                    let bytes: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+                    let bytes: Vec<u8> = image.pixels().iter().flat_map(|c| c.to_array()).collect();
                     if let Err(e) = image::save_buffer(
                         &path,
                         &bytes,
-                        image.size[0] as u32,
-                        image.size[1] as u32,
+                        image.resolution()[0] as u32,
+                        image.resolution()[1] as u32,
                         image::ColorType::Rgba8,
                     ) {
                         eprintln!("Screenshot failed: {e}");
