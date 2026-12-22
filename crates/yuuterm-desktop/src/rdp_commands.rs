@@ -147,8 +147,6 @@ fn rdp_endpoint(state: &Backend, profile_id: u64) -> Result<(String, u16), Strin
         .ok_or_else(|| "RDP session no longer exists".to_owned())
 }
 
-/// Whether a certificate is remembered for an RDP bookmark ("Don't ask me
-/// again" in Windows, or an older YuuTerm pin). No network access.
 #[tauri::command]
 pub(super) async fn rdp_certificate_remembered(
     window: WebviewWindow,
@@ -168,8 +166,6 @@ pub(super) async fn rdp_certificate_remembered(
     .map_err(|e| e.to_string())?
 }
 
-/// Forgets the remembered certificate of an RDP bookmark's host and port, in
-/// YuuTerm and in Windows, so the next connection asks again.
 #[tauri::command]
 pub(super) async fn rdp_forget_certificate(
     window: WebviewWindow,
@@ -306,7 +302,6 @@ pub(super) async fn rdp_session(
     serde_json::to_value(status).map_err(|e| e.to_string())
 }
 
-/// Raw JPEG bytes (an ArrayBuffer in the WebView) of one RDP session.
 #[tauri::command]
 pub(super) async fn rdp_snapshot(
     window: WebviewWindow,

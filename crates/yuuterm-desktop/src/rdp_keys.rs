@@ -62,7 +62,6 @@ struct HeldKeys {
     mods_sent: u32,
     pending_win: Option<(VIRTUAL_KEY, u32)>,
     win_sent: Option<u32>,
-    // First key of a deferred remote chord, paired with its own key-up.
     companion: Option<(VIRTUAL_KEY, u32)>,
     local_tab: bool,
     win_spent: Option<VIRTUAL_KEY>,

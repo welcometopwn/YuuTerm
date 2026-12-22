@@ -111,7 +111,6 @@ pub(super) async fn session_processes(
         .map_err(|_| "Statistics timed out".to_string())?
         .map_err(|_| "Statistics connection closed".to_string())?
 }
-/// Sends one tools request to an active SSH session.
 fn ssh_tools_send(state: &Backend, id: u64, command: Command) -> Result<(), String> {
     let sessions = lock(&state.sessions)?;
     let session = sessions.get(&id).ok_or("Connection no longer exists")?;

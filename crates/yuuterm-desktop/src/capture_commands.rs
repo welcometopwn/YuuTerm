@@ -146,8 +146,6 @@ pub(super) fn capture_report(
                 | "ssh-two")
         );
         if !passed || rdp {
-            // The RDP fixture has no WebView screenshot step; finish here after
-            // its sessions disconnected.
             // Leave like a user does: close the window (RDP disconnect-first, then
             // control teardown while the window still exists). Every capture run
             // that called exit() directly with a live control hung in a kernel
@@ -286,8 +284,6 @@ pub(super) fn capture_ready(
     }
 }
 
-/// Capture builds only: a WebView still in the middle of the quick-connect
-/// fixture, which keeps running afterwards.
 #[tauri::command]
 pub(super) fn capture_still(
     window: WebviewWindow,
@@ -323,7 +319,6 @@ pub(super) fn capture_still(
         {
             return Err("Fixture only".into());
         }
-        // Named stills go beside the run's capture path.
         let base = std::env::var("YUUTERM_CAPTURE").map_err(|_| "Capture output path missing")?;
         let path = std::path::Path::new(&base).with_file_name(format!("{name}.png"));
         capture::save_to(window, path.to_string_lossy().into_owned(), false)
@@ -335,8 +330,6 @@ pub(super) fn capture_still(
     }
 }
 
-/// Capture builds only: simulates a native file drop of one fixture file at a
-/// physical position (the same record/emit path as WindowEvent::DragDrop).
 #[tauri::command]
 pub(super) fn capture_simulate_drop(
     window: WebviewWindow,

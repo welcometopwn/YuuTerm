@@ -268,11 +268,9 @@ export function ProfileEditor({
                         Serial: 0,
                         Local: 0,
                       }[protocol],
-                      // A local terminal has no host; other types start empty too.
                       ...(protocol === "Local" || p.protocol === "Local"
                         ? { host: "" }
                         : {}),
-                      // Gateways apply to the four network protocols.
                       ...(!["Ssh", "Telnet", "Rdp", "Vnc"].includes(protocol)
                         ? { gateways: [], proxy: undefined }
                         : {}),

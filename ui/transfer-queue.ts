@@ -101,7 +101,6 @@ export class TransferQueue {
     return keys;
   }
 
-  /** Resolves once every listed item has stopped running or was removed. */
   settled(keys: number[]): Promise<TransferItem[]> {
     return new Promise((resolve) => {
       const check = () => {
