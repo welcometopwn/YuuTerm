@@ -492,7 +492,9 @@ export function VncPane({
             >
               Trust this certificate
             </button>
-            <button onClick={cancel}>Cancel</button>
+            <button data-initial-focus onClick={cancel}>
+              Cancel
+            </button>
           </div>
         </Modal>
       )}

@@ -74,7 +74,6 @@ export function HighlightImport({
             </p>
           )}
           <div className="dialog-actions">
-            <button onClick={() => setPreview(null)}>Cancel import</button>
             <button
               className="primary"
               disabled={
@@ -87,6 +86,7 @@ export function HighlightImport({
             >
               Add to draft
             </button>
+            <button onClick={() => setPreview(null)}>Cancel import</button>
           </div>
         </Modal>
       )}

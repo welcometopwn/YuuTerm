@@ -730,7 +730,6 @@ fn main() {
             installer_update::prepare_update,
             installer_update::cancel_update,
             installer_update::quit_for_update,
-            profile_commands::set_update_check,
             profile_commands::change_group,
             profile_commands::set_tab_style,
             bootstrap,

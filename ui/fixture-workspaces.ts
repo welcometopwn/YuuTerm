@@ -452,8 +452,29 @@ export async function checkWorkspaces(
   await openDialog();
   button("Delete Fixture reversed").click();
   await until(
+    () =>
+      document.activeElement?.textContent === "Cancel" &&
+      document.activeElement.previousElementSibling?.textContent === "Delete",
+    "Workspace deletion focuses Cancel after Delete",
+  );
+  document.activeElement!.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  await until(
+    () =>
+      !!dialog() &&
+      !document.querySelector(".workspace-confirm") &&
+      !!row("Fixture reversed"),
+    "Escape dismisses only the deletion prompt",
+  );
+  button("Delete Fixture reversed").click();
+  await until(
     () => !!document.querySelector(".workspace-confirm .danger"),
-    "Delete asks for confirmation",
+    "Delete asks again",
   );
   document
     .querySelector<HTMLButtonElement>(".workspace-confirm .danger")!

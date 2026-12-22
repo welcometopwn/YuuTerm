@@ -107,7 +107,8 @@ import {
   type Protocol,
 } from "./types";
 
-import { UpdateNotice, startupNotice, type UpdateStatus } from "./UpdateNotice";
+import { UpdateNotice } from "./UpdateNotice";
+import { startupNotice, type UpdateStatus } from "./update-notice";
 import {
   parseDestination,
   explicitDestination,
@@ -481,10 +482,18 @@ function App() {
             setUpdate(
               startupNotice({
                 current: "0.3.6",
-                latest: "0.3.6",
-                available: false,
-                installable: false,
-                notes: "",
+                latest: "0.5.0",
+                available: true,
+                installable: true,
+                notes: [
+                  "### Added",
+                  "- Pin tabs, give them a color and reopen closed tabs.",
+                  "- Queue SFTP transfers and follow the SSH shell folder.",
+                  "### Changed",
+                  "- Keep up to 100,000 lines of terminal history.",
+                  "### Fixed",
+                  "- Send RDP shortcuts to the session they belong to.",
+                ].join("\n"),
                 current_notes: [
                   "### Added",
                   "- Schedule an update for the next time you quit YuuTerm.",
@@ -1128,6 +1137,10 @@ function App() {
     }
   };
   const trust = lives.find((l) => l.meta?.trust);
+  const decideTrust = (accept: boolean) => {
+    if (trust)
+      void invoke("session_trust", { id: trust.id, accept }).catch(error);
+  };
   const duplicating = useRef(false);
   const duplicate = async (id: number) => {
     if (duplicating.current) return;
@@ -3007,6 +3020,7 @@ function App() {
                 : "Delete"}
             </button>
             <button
+              data-initial-focus
               disabled={actionBusy}
               onClick={() => setBulkDeleteIds(null)}
             >
@@ -3063,7 +3077,9 @@ function App() {
                     ? "Convert to manual and delete"
                     : "Delete"}
                 </button>
-                <button onClick={() => setDeleteId(null)}>Cancel</button>
+                <button data-initial-focus onClick={() => setDeleteId(null)}>
+                  Cancel
+                </button>
               </div>
             </Modal>
           );
@@ -3110,7 +3126,6 @@ function App() {
           groups={groupNames(prefs.profiles)}
           profiles={prefs.profiles}
         >
-          <button onClick={() => setDraft(null)}>Cancel</button>
           <button
             className="primary"
             disabled={
@@ -3137,6 +3152,7 @@ function App() {
           >
             Save session
           </button>
+          <button onClick={() => setDraft(null)}>Cancel</button>
         </ProfileEditor>
       )}
       {dispatchOpen && (
@@ -3175,12 +3191,6 @@ function App() {
           }
           canQuit={open.length === 0}
           onClose={() => setUpdate(null)}
-          onNever={() => {
-            setUpdate(null);
-            void invoke<Preferences>("set_update_check", { enabled: false })
-              .then(setPrefs)
-              .catch(error);
-          }}
         />
       )}
       {settings && (
@@ -3203,7 +3213,11 @@ function App() {
         />
       )}
       {trust?.meta?.trust && (
-        <Modal title="Verify SSH host key">
+        <Modal
+          key={trust.id}
+          title="Verify SSH host key"
+          onClose={() => decideTrust(false)}
+        >
           <div className="trust-heading">
             <ShieldCheck size={22} />
             <span>{trust.meta.trust.host}</span>
@@ -3220,26 +3234,11 @@ function App() {
             YuuTerm pins the key separately. Changed keys are blocked.
           </p>
           <div className="dialog-actions">
-            <button
-              onClick={() =>
-                void invoke("session_trust", {
-                  id: trust.id,
-                  accept: false,
-                }).catch(error)
-              }
-            >
-              Reject
-            </button>
-            <button
-              className="primary"
-              onClick={() =>
-                void invoke("session_trust", {
-                  id: trust.id,
-                  accept: true,
-                }).catch(error)
-              }
-            >
+            <button className="primary" onClick={() => decideTrust(true)}>
               Trust and save
+            </button>
+            <button data-initial-focus onClick={() => decideTrust(false)}>
+              Reject
             </button>
           </div>
         </Modal>
@@ -3261,7 +3260,9 @@ function App() {
             >
               Close tab
             </button>
-            <button onClick={() => setCloseAsk(null)}>Cancel</button>
+            <button data-initial-focus onClick={() => setCloseAsk(null)}>
+              Cancel
+            </button>
           </div>
         </Modal>
       )}
@@ -3291,7 +3292,9 @@ function App() {
             >
               Paste to original session
             </button>
-            <button onClick={() => setPaste(null)}>Cancel</button>
+            <button data-initial-focus onClick={() => setPaste(null)}>
+              Cancel
+            </button>
           </div>
         </Modal>
       )}

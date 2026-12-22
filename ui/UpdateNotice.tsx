@@ -1,41 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ShieldCheck, Plus, Wrench, RefreshCw, Minus } from "lucide-react";
 import { Modal } from "./Modal";
 import { releaseNotes } from "./release-notes";
-
-export interface UpdateStatus {
-  current: string;
-  latest: string;
-  available: boolean;
-  installable: boolean;
-  notes: string;
-  current_notes: string;
-}
-
-const seenKey = "yuuterm.changelog.seen";
-export function startupNotice(s: UpdateStatus) {
-  try {
-    if (
-      localStorage.getItem(seenKey) !== s.current &&
-      releaseNotes(s.current_notes).length
-    )
-      return { ...s, showCurrent: true };
-  } catch {}
-  return s.available ? s : null;
-}
+import { seenKey, skippedKey, type UpdateStatus } from "./update-notice";
 
 export function UpdateNotice({
   status,
   onClose,
-  onNever,
   queued,
   setQueued,
   canQuit,
 }: {
   status: UpdateStatus & { showCurrent?: boolean };
   onClose: () => void;
-  onNever?: () => void;
   queued: string;
   setQueued: (version: string) => void;
   canQuit: boolean;
@@ -43,6 +21,15 @@ export function UpdateNotice({
   const [current, setCurrent] = useState(
     !!status.showCurrent || !status.available,
   );
+  const [skip, setSkip] = useState(false);
+  const allowQuit = useRef(canQuit);
+  useLayoutEffect(() => {
+    allowQuit.current = canQuit;
+    return () => {
+      allowQuit.current = false;
+    };
+  }, [canQuit]);
+  const cancelled = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const groups = releaseNotes(current ? status.current_notes : status.notes);
@@ -56,14 +43,30 @@ export function UpdateNotice({
         return;
       }
     }
+    if (!current && !queued && skip) {
+      try {
+        localStorage.setItem(skippedKey, status.latest);
+      } catch {
+        setError(
+          "Could not save your preference. Uncheck the box to dismiss this update.",
+        );
+        return;
+      }
+    }
     onClose();
   }
-  async function stage() {
+  async function stage(now: boolean) {
+    cancelled.current = false;
     setBusy(true);
     setError("");
     try {
       await invoke("prepare_update", { version: status.latest });
+      if (cancelled.current) return;
       setQueued(status.latest);
+      if (now && allowQuit.current) {
+        setBusy(false);
+        await invoke("quit_for_update");
+      }
     } catch (e) {
       setError(String(e));
     } finally {
@@ -71,6 +74,7 @@ export function UpdateNotice({
     }
   }
   async function cancel() {
+    cancelled.current = true;
     try {
       await invoke("cancel_update");
       setQueued("");
@@ -100,7 +104,9 @@ export function UpdateNotice({
             : "Current version " +
               status.current +
               (status.installable
-                ? " · Your sessions stay open until you quit."
+                ? canQuit
+                  ? " · Install now closes YuuTerm after verification."
+                  : " · Your sessions stay open until you quit."
                 : " · Download this release from GitHub.")}
         </p>
       )}
@@ -133,6 +139,16 @@ export function UpdateNotice({
           })}
         </div>
       )}
+      {!current && !busy && !queued && (
+        <label className="check-label">
+          <input
+            type="checkbox"
+            checked={skip}
+            onChange={(e) => setSkip(e.target.checked)}
+          />
+          Don't remind me about this version
+        </label>
+      )}
       {error && <p role="alert">{error}</p>}
       {busy && <p role="status">Downloading and verifying the installer…</p>}
       <div className="dialog-actions">
@@ -154,9 +170,9 @@ export function UpdateNotice({
           <button onClick={() => void cancel()}>Cancel download</button>
         ) : queued ? (
           <>
-            <button onClick={() => void cancel()}>Cancel update</button>
             {canQuit && (
               <button
+                className="primary"
                 onClick={() =>
                   void invoke("quit_for_update").catch((e) =>
                     setError(String(e)),
@@ -166,19 +182,29 @@ export function UpdateNotice({
                 Quit and install
               </button>
             )}
-            <button className="primary" onClick={close}>
+            <button onClick={() => void cancel()}>Cancel update</button>
+            <button className={canQuit ? undefined : "primary"} onClick={close}>
               Keep working
             </button>
           </>
         ) : (
           <>
-            {onNever && <button onClick={onNever}>Stop checking</button>}
-            <button onClick={close}>Later</button>
             {status.installable && (
-              <button className="primary" onClick={() => void stage()}>
-                Install on exit
-              </button>
+              <>
+                {canQuit && (
+                  <button className="primary" onClick={() => void stage(true)}>
+                    Install now
+                  </button>
+                )}
+                <button
+                  className={canQuit ? undefined : "primary"}
+                  onClick={() => void stage(false)}
+                >
+                  Install on exit
+                </button>
+              </>
             )}
+            <button onClick={close}>Later</button>
           </>
         )}
       </div>

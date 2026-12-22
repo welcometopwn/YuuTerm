@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { dismissOnEscape } from "./Modal";
 import { invoke } from "@tauri-apps/api/core";
 import { X, Plug, Unplug, ExternalLink } from "lucide-react";
 import type { CommandCategory, Live, Profile } from "./types";
@@ -181,14 +182,20 @@ export function RdpTools({
           Shut down computer
         </button>
         {confirm && (
-          <div className="rdp-tools-confirm" role="alertdialog">
+          <div
+            key={confirm}
+            className="rdp-tools-confirm"
+            role="alertdialog"
+            onKeyDown={(e) => dismissOnEscape(e, () => setConfirm(null))}
+          >
             <p>
               {confirm === "restart" ? "Restart" : "Shut down"} {profile.host}{" "}
               now?
             </p>
             <div className="dialog-actions">
               <button
-                className="primary"
+                className="danger"
+                disabled={!connected}
                 onClick={() => {
                   void run(
                     confirm === "restart"
@@ -200,7 +207,9 @@ export function RdpTools({
               >
                 {confirm === "restart" ? "Restart" : "Shut down"}
               </button>
-              <button onClick={() => setConfirm(null)}>Cancel</button>
+              <button autoFocus onClick={() => setConfirm(null)}>
+                Cancel
+              </button>
             </div>
           </div>
         )}

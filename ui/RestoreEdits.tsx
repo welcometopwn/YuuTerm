@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Modal } from "./Modal";
+import { Modal, dismissOnEscape } from "./Modal";
 import type { Live } from "./types";
 import "./restore-edits.css";
 type Item = {
@@ -170,37 +170,62 @@ export function RestoreEdits({
                     </p>
                   )}
                   <div className="dialog-actions">
-                    <button
-                      disabled={
-                        busy || !live || !item.verified || !item.revision
-                      }
-                      onClick={() => void decide(item, "upload", live?.id)}
-                    >
-                      Upload
-                    </button>
-                    <button
-                      disabled={busy}
-                      onClick={() => void decide(item, "keep")}
-                    >
-                      Keep local copy
-                    </button>
-                    <button
-                      disabled={busy || !item.revision}
-                      onClick={() => {
-                        if (discard === item.key) {
-                          setDiscard(null);
-                          void decide(item, "discard");
-                        } else setDiscard(item.key);
-                      }}
-                    >
-                      {discard === item.key ? "Confirm discard" : "Discard"}
-                    </button>
-                    <button
-                      disabled={busy}
-                      onClick={() => void refresh(item.key)}
-                    >
-                      Inspect local changes
-                    </button>
+                    {discard === item.key ? (
+                      <div
+                        role="group"
+                        aria-label="Discard local changes"
+                        onKeyDown={(e) =>
+                          dismissOnEscape(e, () => setDiscard(null))
+                        }
+                      >
+                        <button
+                          className="danger"
+                          disabled={busy || !item.revision}
+                          onClick={() => {
+                            setDiscard(null);
+                            void decide(item, "discard");
+                          }}
+                        >
+                          Confirm discard
+                        </button>{" "}
+                        <button
+                          autoFocus
+                          disabled={busy}
+                          onClick={() => setDiscard(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          disabled={
+                            busy || !live || !item.verified || !item.revision
+                          }
+                          onClick={() => void decide(item, "upload", live?.id)}
+                        >
+                          Upload
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() => void decide(item, "keep")}
+                        >
+                          Keep local copy
+                        </button>
+                        <button
+                          disabled={busy || !item.revision}
+                          onClick={() => setDiscard(item.key)}
+                        >
+                          Discard
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() => void refresh(item.key)}
+                        >
+                          Inspect local changes
+                        </button>
+                      </>
+                    )}
                   </div>
                 </section>
               );

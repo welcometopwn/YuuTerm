@@ -18,6 +18,19 @@ export async function checkDialogLayout(
     await new Promise((resolve) => setTimeout(resolve, 450));
   };
   const dialog = () => document.querySelector<HTMLElement>("dialog[open]");
+  const orderedActions = (save: string) => {
+    const buttons = dialog()?.querySelectorAll<HTMLButtonElement>(
+      ":scope > .dialog-actions button",
+    );
+    return (
+      !!buttons &&
+      buttons.length === 2 &&
+      buttons[0].textContent === save &&
+      buttons[1].textContent === "Cancel" &&
+      buttons[0].getBoundingClientRect().right <=
+        buttons[1].getBoundingClientRect().left
+    );
+  };
   const fits = () => {
     const d = dialog();
     return !!d && d.scrollWidth <= d.clientWidth + 1;
@@ -46,6 +59,10 @@ export async function checkDialogLayout(
         box(document.querySelector(".preferences > .dialog-actions")).top
     );
   }, "Sidebar, four color palettes and the terminal preview fit above the footer");
+  await until(
+    () => orderedActions("Save settings"),
+    "Save settings appears before Cancel",
+  );
   const toggle = document.querySelector<HTMLButtonElement>(
     ".palette-heading button",
   )!;
@@ -392,6 +409,10 @@ export async function checkDialogLayout(
     ".protocol-field select",
   )!;
   const baseline = box(dialog());
+  await until(
+    () => orderedActions("Save session"),
+    "Save session appears before Cancel",
+  );
   const footer = dialog()!.querySelector(".dialog-actions")!;
   for (const [value, count] of [
     ["Rdp", 2],

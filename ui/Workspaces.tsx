@@ -1,6 +1,6 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import { MonitorUp, Pencil, Save, Trash2 } from "lucide-react";
-import { Modal } from "./Modal";
+import { Modal, dismissOnEscape } from "./Modal";
 import {
   addWorkspace,
   captureWorkspace,
@@ -235,16 +235,23 @@ export function Workspaces({
                     </button>
                   </form>
                 ) : deleting === workspace.id ? (
-                  <div className="workspace-confirm" role="group">
+                  <div
+                    className="workspace-confirm"
+                    role="group"
+                    onKeyDown={(e) =>
+                      dismissOnEscape(e, () => setDeleting(null))
+                    }
+                  >
                     <span>Delete “{workspace.name}”?</span>
                     <button
-                      autoFocus
                       className="danger"
                       onClick={() => remove(workspace)}
                     >
                       Delete
                     </button>
-                    <button onClick={() => setDeleting(null)}>Cancel</button>
+                    <button autoFocus onClick={() => setDeleting(null)}>
+                      Cancel
+                    </button>
                   </div>
                 ) : (
                   <>

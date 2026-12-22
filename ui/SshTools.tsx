@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { dismissOnEscape } from "./Modal";
 import { invoke } from "@tauri-apps/api/core";
 import {
   TriangleAlert,
@@ -328,9 +329,11 @@ export function Commands({
       )}
       {pending && (
         <div
+          key={pending.command.id}
           className="rdp-tools-confirm"
           role={pending.command.danger ? "alertdialog" : "dialog"}
           aria-label={pending.command.label}
+          onKeyDown={(e) => dismissOnEscape(e, () => setPending(null))}
         >
           <strong>{pending.command.label}</strong>
           {pending.command.param && (
@@ -343,8 +346,8 @@ export function Commands({
                 setPending({ ...pending, value: e.target.value })
               }
               onKeyDown={(e) => {
-                if (e.key === "Enter") confirm();
-                if (e.key === "Escape") setPending(null);
+                if (e.key === "Enter" && !pending.command.danger && enabled)
+                  confirm();
               }}
             />
           )}
@@ -381,7 +384,12 @@ export function Commands({
             >
               Run
             </button>
-            <button onClick={() => setPending(null)}>Cancel</button>
+            <button
+              autoFocus={!pending.command.param}
+              onClick={() => setPending(null)}
+            >
+              Cancel
+            </button>
           </div>
         </div>
       )}
