@@ -170,7 +170,9 @@ export function Popout() {
             >
               Paste
             </button>
-            <button onClick={() => setPaste(null)}>Cancel</button>
+            <button data-initial-focus onClick={() => setPaste(null)}>
+              Cancel
+            </button>
           </div>
         </Modal>
       )}

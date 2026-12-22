@@ -75,6 +75,29 @@ export async function checkFileMenus(
   }
   if (!denied) throw new Error("Create replaced an existing remote file");
   checks.push("Existing destination is refused without replacement");
+  for (const [label, action] of [
+    ["Rename", "Rename"],
+    ["Permissions", "Apply permissions"],
+    ["Delete", "Delete"],
+  ]) {
+    right(row("read me.txt"));
+    await until(() => !!button(label), label + " is available");
+    button(label).click();
+    await until(() => {
+      const cancel = button("Cancel");
+      return (
+        !!cancel &&
+        !cancel.disabled &&
+        cancel.previousElementSibling?.textContent === action &&
+        (label !== "Delete" || document.activeElement === cancel)
+      );
+    }, action + " precedes Cancel with safe deletion focus");
+    button("Cancel").click();
+    await until(
+      () => !document.querySelector("dialog[open]") && !!row("read me.txt"),
+      label + " cancels without changing the file",
+    );
+  }
   right(row("read me.txt"));
   await until(() => !!button("Open with"), "File menu exposes Open with");
   for (const label of [

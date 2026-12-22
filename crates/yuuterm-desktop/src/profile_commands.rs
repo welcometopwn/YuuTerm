@@ -331,21 +331,3 @@ pub(super) fn save_appearance(
     c.prefs = candidate.clone();
     Ok(candidate)
 }
-
-#[tauri::command]
-pub(super) fn set_update_check(
-    window: WebviewWindow,
-    state: State<Backend>,
-    enabled: bool,
-) -> Result<Preferences, String> {
-    main_only(&window)?;
-    let mut c = lock(&state.config)?;
-    if !c.can_save {
-        return Err("Settings saving is disabled".into());
-    }
-    let mut candidate = c.prefs.clone();
-    candidate.update_check = enabled;
-    config::save(&candidate)?;
-    c.prefs = candidate.clone();
-    Ok(candidate)
-}

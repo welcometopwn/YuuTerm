@@ -30,6 +30,10 @@ export async function checkHighlightImport(
         ),
       "Synthetic syntax file produces an explicit native-app preview",
     );
+    if (
+      button("Cancel import").previousElementSibling !== button("Add to draft")
+    )
+      throw Error("Import action must precede Cancel import");
     const text = document.querySelector(
       'dialog[aria-label="Review MobaXterm syntax"]',
     )!.textContent!;

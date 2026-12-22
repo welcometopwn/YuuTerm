@@ -309,6 +309,36 @@ export async function checkFixture(ids: number[]) {
           )
         );
       }, "Five distinct category colors with matching icons and neutral text");
+      const dialog = () =>
+        document.querySelector<HTMLDialogElement>("dialog.release-dialog");
+      const actions = () => [
+        ...document.querySelectorAll<HTMLButtonElement>(
+          ".release-dialog .dialog-actions button",
+        ),
+      ];
+      await invoke("capture_still", { name: "changelog" });
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      actions()
+        .find((button) => button.textContent === "View update")!
+        .click();
+      await until(
+        () =>
+          actions()
+            .map((button) => button.textContent)
+            .join("|") === "GitHub releases|Install on exit|Later" &&
+          actions()[1].classList.contains("primary"),
+        "Open tabs allow installation on exit only",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await invoke("capture_still", { name: "update-open-tabs" });
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      dialog()!.querySelector("input")!.click();
+      actions().at(-1)!.click();
+      const { skippedKey } = await import("./update-notice");
+      await until(
+        () => !dialog() && localStorage.getItem(skippedKey) === "0.5.0",
+        "Later saves the selected release only",
+      );
       await invoke("capture_report", { checks, passed: true });
       document.documentElement.dataset.fixtureChecks = "passed";
       return;
@@ -593,6 +623,10 @@ export async function checkFixture(ids: number[]) {
       () =>
         !!document.querySelector('dialog[aria-label="Confirm terminal paste"]'),
       "Multiline paste opens confirmation",
+    );
+    await until(
+      () => document.activeElement === button("Cancel"),
+      "Paste confirmation focuses Cancel",
     );
     if ((await trace()).length !== count)
       throw new Error("Multiline paste sent before confirmation");

@@ -1428,7 +1428,9 @@ export function Files({
             <button className="danger" onClick={() => nonEmpty.answer(true)}>
               Delete everything
             </button>
-            <button onClick={() => nonEmpty.answer(false)}>Cancel</button>
+            <button data-initial-focus onClick={() => nonEmpty.answer(false)}>
+              Cancel
+            </button>
           </div>
         </Modal>
       )}
@@ -1474,7 +1476,11 @@ export function Files({
             >
               Delete
             </button>
-            <button disabled={busy} onClick={() => setBulkDelete(null)}>
+            <button
+              data-initial-focus
+              disabled={busy}
+              onClick={() => setBulkDelete(null)}
+            >
               Cancel
             </button>
           </div>
@@ -1680,6 +1686,9 @@ export function Files({
                 >
                   Rename
                 </button>
+                <button disabled={busy} onClick={() => setDialog(null)}>
+                  Cancel
+                </button>
               </div>
             </>
           )}
@@ -1694,7 +1703,11 @@ export function Files({
                 >
                   Delete
                 </button>
-                <button disabled={busy} onClick={() => setDialog(null)}>
+                <button
+                  data-initial-focus
+                  disabled={busy}
+                  onClick={() => setDialog(null)}
+                >
                   Cancel
                 </button>
               </div>
@@ -1772,6 +1785,9 @@ export function Files({
                   }
                 >
                   Apply permissions
+                </button>
+                <button disabled={busy} onClick={() => setDialog(null)}>
+                  Cancel
                 </button>
               </div>
             </>

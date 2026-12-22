@@ -4,11 +4,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { X } from "lucide-react";
 import { SettingsSidebar, sectionTitle } from "./SettingsSidebar";
 import { Toggle, ThemePicker, FontSize } from "./SettingsControls";
-import { Modal } from "./Modal";
+import { Modal, dismissOnEscape } from "./Modal";
 import { compileRegex } from "./highlight-policy";
 import { terminalFontChoices } from "./terminal-font";
 import { LocalShellSelect } from "./LocalShellSelect";
-import type { UpdateStatus } from "./UpdateNotice";
+import type { UpdateStatus } from "./update-notice";
 import {
   behaviorOf,
   type Behavior,
@@ -610,14 +610,17 @@ export function Appearance({
               Reset highlighting to defaults
             </button>
             {confirmReset && (
-              <div className="reset-confirmation" role="alert">
+              <div
+                className="reset-confirmation"
+                role="alert"
+                onKeyDown={(e) =>
+                  dismissOnEscape(e, () => setConfirmReset(false))
+                }
+              >
                 <p>
                   Reset all highlighting rules, colors and switches to defaults?
                   Changes stay in this draft until Save.
                 </p>
-                <button type="button" onClick={() => setConfirmReset(false)}>
-                  Keep my rules
-                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -629,6 +632,13 @@ export function Appearance({
                   }}
                 >
                   Reset highlighting
+                </button>
+                <button
+                  autoFocus
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                >
+                  Keep my rules
                 </button>
               </div>
             )}
@@ -783,15 +793,15 @@ export function Appearance({
             {problem || issues[0]}
           </p>
         )}
-        <button disabled={busy} onClick={onClose}>
-          Cancel
-        </button>
         <button
           className="primary"
           disabled={!canSave || busy || issues.length > 0}
           onClick={() => void save()}
         >
           {busy ? "Saving…" : "Save settings"}
+        </button>
+        <button disabled={busy} onClick={onClose}>
+          Cancel
         </button>
       </div>
     </Modal>

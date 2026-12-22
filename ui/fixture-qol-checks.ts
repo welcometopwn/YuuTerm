@@ -111,7 +111,11 @@ export async function checkQol(
   );
   button("Reset highlighting to defaults").click();
   await until(
-    () => !!button("Keep my rules"),
+    () =>
+      !!button("Keep my rules") &&
+      document.activeElement === button("Keep my rules") &&
+      button("Keep my rules").previousElementSibling ===
+        button("Reset highlighting"),
     "Reset asks for explicit confirmation",
   );
   button("Keep my rules").click();

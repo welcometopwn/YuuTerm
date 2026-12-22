@@ -184,6 +184,12 @@ export async function checkRestart(
     () => row(discard).textContent?.includes("Confirm discard") === true,
     "Discard requires a second explicit in-app confirmation",
   );
+  await until(
+    () =>
+      row(discard).contains(document.activeElement) &&
+      document.activeElement?.textContent === "Cancel",
+    "Discard focuses Cancel",
+  );
   click(discard, "Confirm discard");
   await until(
     () => !document.querySelector(`[data-recovery-key="${discard.key}"]`),

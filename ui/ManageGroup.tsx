@@ -86,13 +86,18 @@ export function ManageGroup({
         {(invalid || failure) && <p role="alert">{invalid || failure}</p>}
         <div className="dialog-actions">
           <button
-            className="primary"
+            className={remove ? "danger" : "primary"}
             type="submit"
             disabled={busy || !!invalid}
           >
             {busy ? "Saving…" : remove ? "Delete group" : "Rename"}
           </button>
-          <button type="button" disabled={busy} onClick={onClose}>
+          <button
+            data-initial-focus={remove || undefined}
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+          >
             Cancel
           </button>
         </div>
