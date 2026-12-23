@@ -1,8 +1,8 @@
 #[cfg(feature = "capture")]
 use super::startup_timing;
 use super::{
-    Backend, Poll, Session, SessionMeta, credentials, file_ui, lock, main_only, output_log,
-    persist_credential_id, popout, ssh_gateways,
+    Backend, Poll, Session, SessionMeta, credentials, file_ui, lock, main_only, output_log, popout,
+    ssh_gateways,
 };
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
@@ -184,13 +184,12 @@ pub(super) fn session_start(
 /// 2^53 so the WebView can hold it as a number; never a bookmark ID.
 const RDP_TOOLS_KEY: u64 = 1 << 50;
 
-/// Remote tools beside an RDP session: an SSH session to the same host on port
-/// chooses. Only the RDP bookmark ID crosses IPC.
 #[tauri::command]
 pub(super) fn rdp_tools_start(
     window: WebviewWindow,
     state: State<Backend>,
     profile_id: u64,
+    automatic: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     main_only(&window)?;
     let rdp = lock(&state.config)?
@@ -201,15 +200,53 @@ pub(super) fn rdp_tools_start(
         .cloned()
         .ok_or("RDP session no longer exists")?;
     let key = RDP_TOOLS_KEY | profile_id;
-    let ssh = Profile {
+    let ssh = tools_profile(&rdp, key);
+    let owner = ssh_gateways::tools_credential_owner(&rdp).unwrap_or(rdp);
+    if automatic == Some(true) && tools_need_prompt(&state, &ssh, &owner)? {
+        return Ok(serde_json::Value::Null);
+    }
+    let mut started = start_session(&window, &state, key, ssh, Some(owner))?;
+    started["profileId"] = key.into();
+    Ok(started)
+}
+
+fn tools_need_prompt(state: &Backend, ssh: &Profile, owner: &Profile) -> Result<bool, String> {
+    let profiles = lock(&state.config)?.prefs.profiles.clone();
+    if ssh_gateways::route_needs_prompt(ssh, &profiles)? {
+        return Ok(true);
+    }
+    Ok(match ssh.ssh.auth {
+        yuuterm_core::SshAuth::Password => !credentials::has_saved(owner)?,
+        yuuterm_core::SshAuth::KeyFile => {
+            yuuterm_ssh::key_file::encrypted(&ssh.ssh.key_file)
+                && !credentials::has_saved(&key_passphrase_owner(ssh, owner))?
+        }
+        yuuterm_core::SshAuth::WindowsAgent => false,
+    })
+}
+
+fn key_passphrase_owner(ssh: &Profile, owner: &Profile) -> Profile {
+    Profile {
+        protocol: yuuterm_core::Protocol::Ssh,
+        ssh: ssh.ssh.clone(),
+        ..owner.clone()
+    }
+}
+
+fn tools_profile(rdp: &Profile, key: u64) -> Profile {
+    Profile {
         id: key,
         name: format!("{} tools", rdp.name),
         protocol: yuuterm_core::Protocol::Ssh,
         host: rdp.host.clone(),
         proxy: rdp.proxy.clone(),
         gateways: rdp.gateways.clone(),
-        port: 22,
-        username: rdp.username.clone(),
+        port: rdp.rdp.tools_port,
+        username: if rdp.rdp.tools_username.is_empty() {
+            rdp.username.clone()
+        } else {
+            rdp.rdp.tools_username.clone()
+        },
         ssh: yuuterm_core::SshSettings {
             auth: match rdp.rdp.tools_sign_in {
                 yuuterm_core::RdpToolsSignIn::Password => yuuterm_core::SshAuth::Password,
@@ -221,10 +258,7 @@ pub(super) fn rdp_tools_start(
             ..Default::default()
         },
         ..Default::default()
-    };
-    let mut started = start_session(&window, &state, key, ssh, Some(rdp))?;
-    started["profileId"] = key.into();
-    Ok(started)
+    }
 }
 
 /// Starts an SSH/TELNET/SERIAL session under `key`. Password sign-in uses the
@@ -266,7 +300,7 @@ fn start_session(
         let resolved = credentials::resolve(parent, &owner, &caption, default_port)?
             .ok_or("Sign-in cancelled; nothing was sent")?;
         if let Some(identity) = &resolved.new_identity
-            && let Err(e) = persist_credential_id(state, owner.id, identity)
+            && let Err(e) = ssh_gateways::persist_login_id(state, &owner, identity)
         {
             eprintln!("ssh: saved-password identity not persisted: {e}");
         }
@@ -284,11 +318,7 @@ fn start_session(
         && profile.ssh.auth == yuuterm_core::SshAuth::KeyFile
         && yuuterm_ssh::key_file::encrypted(&profile.ssh.key_file)
     {
-        let keyed = Profile {
-            protocol: yuuterm_core::Protocol::Ssh,
-            ssh: profile.ssh.clone(),
-            ..owner.clone()
-        };
+        let keyed = key_passphrase_owner(&profile, &owner);
         let parent = window.hwnd().map_err(|e| e.to_string())?;
         let caption = format!("{} · SSH key passphrase", profile.name);
         let resolved = credentials::resolve_for_account(
@@ -300,7 +330,7 @@ fn start_session(
         )?
         .ok_or("Sign-in cancelled; nothing was sent")?;
         if let Some(identity) = &resolved.new_identity
-            && let Err(e) = persist_credential_id(state, owner.id, identity)
+            && let Err(e) = ssh_gateways::persist_login_id(state, &owner, identity)
         {
             eprintln!("ssh: saved-passphrase identity not persisted: {e}");
         }
@@ -592,4 +622,37 @@ pub(super) fn session_close(
     file_ui::transfers::discard_session(id);
     popout::close_for(window.app_handle(), removed.and_then(|s| s.popout.window));
     Ok(())
+}
+
+#[test]
+fn remote_tools_use_the_saved_ssh_port_and_route() {
+    let mut rdp = Profile {
+        host: "desktop.invalid".into(),
+        protocol: yuuterm_core::Protocol::Rdp,
+        port: 3389,
+        ..Default::default()
+    };
+    rdp.rdp.tools_port = 2222;
+    rdp.gateways
+        .push(yuuterm_core::Gateway::Saved { profile_id: 17 });
+    let tools = tools_profile(&rdp, RDP_TOOLS_KEY);
+    assert_eq!(tools.port, 2222);
+    assert_eq!(tools.host, rdp.host);
+    assert_eq!(tools.gateways.len(), 1);
+}
+
+#[test]
+fn remote_tools_use_their_own_account_when_set() {
+    let mut rdp = Profile {
+        host: "desktop.invalid".into(),
+        protocol: yuuterm_core::Protocol::Rdp,
+        username: "LAB\\user".into(),
+        ..Default::default()
+    };
+    assert_eq!(tools_profile(&rdp, RDP_TOOLS_KEY).username, "LAB\\user");
+    rdp.rdp.tools_username = "admin".into();
+    assert_eq!(tools_profile(&rdp, RDP_TOOLS_KEY).username, "admin");
+    rdp.rdp.tools_sign_in = yuuterm_core::RdpToolsSignIn::Agent;
+    assert_eq!(tools_profile(&rdp, RDP_TOOLS_KEY).username, "admin");
+    assert!(ssh_gateways::tools_credential_owner(&rdp).is_none());
 }

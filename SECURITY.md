@@ -17,6 +17,8 @@ fixes, and this is a one-person project, so I can't promise a response time.
   and blocks the connection if it changed. This check works with TLS up to 1.2;
   if a server needs anything else, YuuTerm refuses instead of connecting
   unchecked.
+- **Shared RDP drives** are off by default. A remote computer can read, change and
+  delete files on every drive you share with it.
 - **Telnet** is not encrypted. **Serial** connections don't authenticate the
   device on the other end.
 - **X11 forwarding** starts a bundled X server that only listens locally and

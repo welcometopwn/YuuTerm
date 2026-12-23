@@ -469,8 +469,7 @@ impl Preferences {
             .position(|p| p.id == source_id)
             .ok_or("Session no longer exists")?;
         // A copy never inherits the source's saved password.
-        copy.credential_id.clear();
-        crate::gateway::clear_gateway_credentials(&mut copy);
+        copy.clear_saved_logins();
         copy.id = self
             .profiles
             .iter()

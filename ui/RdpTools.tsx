@@ -76,6 +76,8 @@ export function RdpTools({
   const [weights, setWeights] = useState(readWeights);
   const panes = useRef<Partial<Record<Pane, HTMLDivElement | null>>>({});
   const [busy, setBusy] = useState(false);
+  const port = profile.rdp?.tools_port ?? 22;
+  const [attempt, setAttempt] = useState(0);
   const [probeError, setProbeError] = useState("");
   const [confirm, setConfirm] = useState<"restart" | "shutdown" | null>(null);
   useEffect(() => {
@@ -124,6 +126,7 @@ export function RdpTools({
     />
   );
   useEffect(() => {
+    if (live) return;
     let current = true;
     setSsh("checking");
     setProbeError("");
@@ -141,7 +144,15 @@ export function RdpTools({
     return () => {
       current = false;
     };
-  }, [profile.id, profile.host, !!profile.proxy, profile.gateways?.length]);
+  }, [
+    profile.id,
+    profile.host,
+    port,
+    !!profile.proxy,
+    profile.gateways?.length,
+    !!live,
+    attempt,
+  ]);
   const connected = !!live?.meta?.connected && !live.meta.finished;
   const run = (command: string) =>
     live &&
@@ -243,23 +254,32 @@ export function RdpTools({
       >
         Send Ctrl+Alt+Del
       </button>
-      {ssh === "checking" && <p className="hint">Checking for OpenSSH…</p>}
-      {ssh === "missing" && (
-        <p className="hint">
-          {profile.host} offers no OpenSSH server on port 22. Files, PowerShell
-          and restart need OpenSSH on the remote computer; the remote desktop
-          itself keeps working.
-          {probeError && <span data-probe-error> ({probeError})</span>}
-        </p>
+      {!live && ssh === "checking" && (
+        <p className="hint">Checking for OpenSSH on port {port}…</p>
+      )}
+      {!live && ssh === "missing" && (
+        <>
+          <p className="hint" role="status">
+            Could not reach {profile.host} on SSH port {port}.
+            {probeError && <span data-probe-error> ({probeError})</span>}
+          </p>
+          <p className="hint">
+            Files, PowerShell and power controls need OpenSSH. Check the service
+            and the SSH port in Edit session.
+          </p>
+          <button onClick={() => setAttempt((n) => n + 1)}>Check again</button>
+        </>
       )}
       {(ssh === "available" || ssh === "routed") && !live && (
         <>
           <p className="hint" data-rdp-tools="ssh-available">
             {ssh === "routed"
-              ? "Connect through the saved route to check SSH access."
-              : `Port 22 is open on ${profile.host}.`}{" "}
+              ? `Connect through the saved route to check SSH on port ${port}.`
+              : `Port ${port} is open on ${profile.host}.`}{" "}
             The tools sign in over SSH as{" "}
-            {profile.username || "the remote desktop account"}{" "}
+            {profile.rdp?.tools_username ||
+              profile.username ||
+              "the remote desktop account"}{" "}
             {profile.rdp?.tools_sign_in === "Agent"
               ? "with a key from the Windows SSH agent."
               : profile.rdp?.tools_sign_in === "KeyFile"

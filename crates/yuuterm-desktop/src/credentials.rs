@@ -272,6 +272,10 @@ fn saved_credential(profile: &Profile, account: bool) -> Result<Option<Resolved>
     }))
 }
 
+pub fn has_saved(profile: &Profile) -> Result<bool, String> {
+    Ok(saved_credential(profile, true)?.is_some())
+}
+
 /// Shared resolver, including password-only VNC. Call only after the protocol's
 /// trust gate; saved credentials never bypass server identity validation.
 pub fn resolve_for_account(

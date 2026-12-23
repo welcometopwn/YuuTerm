@@ -4,7 +4,7 @@ import { Monitor } from "lucide-react";
 import type { Live, Meta } from "./types";
 import { statusParts } from "./status-text";
 import { RdpFocus } from "./rdp-focus";
-import { rdpBounds } from "./rdp-bounds";
+import { rdpBounds, rdpMenuCutout } from "./rdp-bounds";
 
 function RdpStatus({ text }: { text: string }) {
   const { lead, reasons, advice, code } = statusParts(text);
@@ -38,32 +38,20 @@ const localInput = (target: EventTarget | null): target is Element =>
   !!target.closest(
     'input, textarea, select, [contenteditable="true"], .rdp-tools, .terminal-host, .vnc-surface',
   );
-// WebView overlays that the native child window would otherwise cover. Modal
-// dialogs always hide it; menus only when they actually overlap the pane.
-const covered = (pane: DOMRect) => {
-  if (document.querySelector("dialog[open]")) return true;
-  const menus = [
-    ...document.querySelectorAll<HTMLElement>(".context-menu"),
-    ...document.querySelectorAll<HTMLElement>("details[open] > :not(summary)"),
-  ];
-  return menus.some((menu) => {
-    const r = menu.getBoundingClientRect();
-    return (
-      r.width > 0 &&
-      r.height > 0 &&
-      r.left < pane.right &&
-      r.right > pane.left &&
-      r.top < pane.bottom &&
-      r.bottom > pane.top
-    );
-  });
-};
+function overlayAt(pane: DOMRect, scale: number) {
+  if (document.querySelector("dialog[open]")) return "modal";
+  let cutout = null;
+  for (const menu of document.querySelectorAll<HTMLElement>(
+    ".context-menu, details[open] > :not(summary)",
+  )) {
+    const rect = rdpMenuCutout(pane, menu.getBoundingClientRect(), scale);
+    if (!rect) continue;
+    if (cutout) return "modal";
+    cutout = rect;
+  }
+  return cutout;
+}
 
-// Hosts the native Microsoft RDP control over this pane's rectangle. The control
-// is a real child window above the WebView, which cannot draw over it. While a
-// WebView overlay covers the pane, a still image of the remote desktop replaces
-// the hidden control, so the desktop does not visibly disappear. Server-
-// certificate and credential prompts are native.
 export function RdpPane({
   live,
   visible,
@@ -99,11 +87,12 @@ export function RdpPane({
   visibleRef.current = visible;
   const meta = useRef(onMeta);
   meta.current = onMeta;
-  const call = (action: string, bounds?: number[]) =>
+  const call = (action: string, bounds?: number[], cutout?: number[] | null) =>
     invoke<Status | null>("rdp_session", {
       id: live.id,
       action,
       bounds: bounds ?? null,
+      cutout: cutout ?? null,
       scale: Math.round(window.devicePixelRatio * 100),
     });
   // The parent keys this component by native session ID, including reconnects.
@@ -115,7 +104,10 @@ export function RdpPane({
           visibleRef.current &&
           !finished.current &&
           !document.hidden &&
-          !covered(box.current.getBoundingClientRect()) &&
+          !overlayAt(
+            box.current.getBoundingClientRect(),
+            window.devicePixelRatio,
+          ) &&
           !document.querySelector(".context-menu, .view-menu[open]") &&
           !localInput(document.activeElement),
         async () => (await call("focus"))?.focus_result,
@@ -149,15 +141,21 @@ export function RdpPane({
       scale = window.devicePixelRatio;
     const bounds = rdpBounds(r, scale);
     const live = visibleRef.current && !finished.current;
-    const overlay = live && covered(r);
-    const show = live && !overlay && bounds[2] >= 64 && bounds[3] >= 64;
-    const key = show ? bounds.join(",") : "hidden";
+    const overlay = live ? overlayAt(r, scale) : null;
+    const cutout = overlay === "modal" ? null : overlay;
+    const show =
+      live && overlay !== "modal" && bounds[2] >= 64 && bounds[3] >= 64;
+    const key = show
+      ? bounds.concat(cutout ?? []).join(",")
+      : live && overlay === "modal"
+        ? "modal"
+        : "hidden";
     if (key === shown.current) return;
     shown.current = key;
     const revision = ++placement.current;
     if (!show) {
       focus.hide();
-      if (!overlay || !connected.current) {
+      if (overlay !== "modal" || !connected.current) {
         showStill(null);
         void call("hide").catch(onError);
         return;
@@ -179,12 +177,13 @@ export function RdpPane({
         });
       return;
     }
-    void call("place", bounds)
+    if (cutout) focus.hide();
+    void call("place", bounds, cutout)
       .then(async (s) => {
         if (placement.current !== revision || !s) return;
         report(s);
         showStill(null);
-        focus.placementComplete();
+        if (!cutout) focus.placementComplete();
         if (!started.current) {
           started.current = true;
           try {
@@ -208,7 +207,11 @@ export function RdpPane({
       })
       .catch((e) => {
         if (placement.current !== revision) return;
-        shown.current = "";
+        if (cutout) {
+          void call("hide").catch(onError);
+        } else {
+          shown.current = "";
+        }
         onError(e);
       });
   };

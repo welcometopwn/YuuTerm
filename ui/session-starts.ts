@@ -1,5 +1,15 @@
 import type { Profile } from "./types";
 
+export function needsRdpReconnect(before: Profile | undefined, after: Profile) {
+  const channels = (p?: Profile) =>
+    JSON.stringify([
+      p?.rdp?.clipboard ?? true,
+      [...(p?.rdp?.drives ?? [])].sort(),
+      p?.rdp?.quality ?? "Automatic",
+    ]);
+  return after.protocol === "Rdp" && channels(before) !== channels(after);
+}
+
 export const RDP_TOOLS_KEY = 2 ** 50;
 
 // A tab may be closed and reopened while its first IPC request is still in flight.

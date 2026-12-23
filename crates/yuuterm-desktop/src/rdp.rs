@@ -27,7 +27,7 @@ use windows::{
     },
     core::{GUID, HRESULT, IUnknown, Interface, Result, s, w},
 };
-use yuuterm_core::{Profile, RdpAudio};
+use yuuterm_core::{Profile, RdpAudio, RdpQuality};
 
 #[repr(transparent)]
 pub(crate) struct Variant(pub VARIANT);
@@ -358,7 +358,7 @@ pub(crate) fn capture_rgb(
     }
 }
 
-/// A still JPEG of the remote desktop, shown in the WebView while a menu overlaps
+/// A still JPEG of the remote desktop, shown in the WebView while a dialog covers
 /// the pane and the native window must be hidden. Never written to disk.
 pub fn snapshot(id: u64) -> std::result::Result<Vec<u8>, String> {
     let hwnd = SESSIONS.with(|slot| {
@@ -450,6 +450,8 @@ pub struct Status {
     fullscreen: bool,
     #[cfg(feature = "capture")]
     remote_input_route: bool,
+    #[cfg(feature = "capture")]
+    clipped: bool,
     /// Only present for a focus request that was safe to attempt.
     #[serde(skip_serializing_if = "Option::is_none")]
     focus_result: Option<bool>,
@@ -463,6 +465,29 @@ pub struct Status {
     events: Vec<crate::rdp_events::Event>,
 }
 
+#[derive(Default)]
+struct DisplayRetry {
+    target: Option<(i32, i32, u32)>,
+    after: Option<std::time::Instant>,
+    delay_secs: u64,
+}
+
+impl DisplayRetry {
+    fn ready(&self, target: (i32, i32, u32), now: std::time::Instant) -> bool {
+        self.target != Some(target) || self.after.is_none_or(|after| now >= after)
+    }
+
+    fn failed(&mut self, target: (i32, i32, u32), now: std::time::Instant) {
+        self.delay_secs = if self.target == Some(target) {
+            (self.delay_secs * 2).min(30)
+        } else {
+            1
+        };
+        self.target = Some(target);
+        self.after = Some(now + std::time::Duration::from_secs(self.delay_secs));
+    }
+}
+
 struct Session {
     hwnd: HWND,
     control: Option<IDispatch>,
@@ -472,6 +497,7 @@ struct Session {
     logged_on: bool,
     /// Last remote size and scale requested, to avoid redundant updates.
     size: (i32, i32, u32),
+    display_retry: DisplayRetry,
     bounds: Option<Bounds>,
     /// Remote resolution follows only once the pane stopped resizing.
     placed_at: std::time::Instant,
@@ -479,6 +505,7 @@ struct Session {
     /// control can show its window again while connecting, so this is
     /// re-applied after Connect and on every status poll.
     hidden: bool,
+    clipped: bool,
     /// The saved password used for this connection, forgotten if it is refused.
     saved: Option<crate::credentials::Target>,
     /// The user cancelled the password prompt; nothing was sent.
@@ -547,7 +574,147 @@ mod abi {
     pub fn put_password(control: &IMsTscNonScriptable, value: *const u16) -> HRESULT {
         unsafe { control.PutClearTextPassword(value) }
     }
+
+    #[interface("7FF17599-DA2C-4677-AD35-F60C04FE1585")]
+    pub unsafe trait IMsRdpDriveCollection: IUnknown {
+        fn RescanDrives(&self, include_current: i16) -> HRESULT;
+        fn DriveByIndex(&self, index: u32, drive: *mut *mut std::ffi::c_void) -> HRESULT;
+        fn DriveCount(&self, count: *mut u32) -> HRESULT;
+    }
+    #[interface("D28B5458-F694-47A8-8E61-40356A767E46")]
+    pub unsafe trait IMsRdpDrive: IUnknown {
+        fn Name(&self, name: *mut windows_core::BSTR) -> HRESULT;
+        fn PutRedirectionState(&self, shared: i16) -> HRESULT;
+        fn RedirectionState(&self, shared: *mut i16) -> HRESULT;
+    }
+    pub fn drives(
+        collection: &IMsRdpDriveCollection,
+    ) -> windows_core::Result<Vec<(char, IMsRdpDrive)>> {
+        let mut count = 0;
+        unsafe { collection.DriveCount(&mut count) }.ok()?;
+        let mut found = Vec::new();
+        for index in 0..count {
+            let mut raw = std::ptr::null_mut();
+            unsafe { collection.DriveByIndex(index, &mut raw) }.ok()?;
+            if raw.is_null() {
+                continue;
+            }
+            let drive = unsafe { <IMsRdpDrive as windows_core::Interface>::from_raw(raw) };
+            let mut name = windows_core::BSTR::new();
+            unsafe { drive.Name(&mut name) }.ok()?;
+            if let Some(letter) = name.to_string().chars().next() {
+                found.push((letter.to_ascii_uppercase(), drive));
+            }
+        }
+        Ok(found)
+    }
+    pub fn shared(drive: &IMsRdpDrive) -> windows_core::Result<bool> {
+        let mut shared = 0;
+        unsafe { drive.RedirectionState(&mut shared) }.ok()?;
+        Ok(shared != 0)
+    }
+    pub fn share(drive: &IMsRdpDrive, shared: bool) -> windows_core::Result<()> {
+        unsafe { drive.PutRedirectionState(if shared { -1 } else { 0 }) }.ok()?;
+        if self::shared(drive)? == shared {
+            Ok(())
+        } else {
+            Err(windows_core::Error::from_hresult(HRESULT(
+                0x8000_4005_u32 as i32,
+            )))
+        }
+    }
 }
+fn drive_policy(
+    control: &IDispatch,
+    drives: &std::collections::BTreeSet<char>,
+) -> std::result::Result<(), String> {
+    if drives.is_empty() {
+        return Ok(());
+    }
+    let failed = |e: windows_core::Error| format!("RDP drive sharing could not be set: {e}");
+    let mut raw = std::ptr::null_mut();
+    unsafe { control.query(&NON_SCRIPTABLE5, &mut raw) }
+        .ok()
+        .map_err(failed)?;
+    let settings = unsafe { IUnknown::from_raw(raw) };
+    let mut raw = std::ptr::null_mut();
+    unsafe {
+        let this = settings.as_raw();
+        let slot = |n: usize| *(*(this as *const *const usize)).add(n);
+        let put_dynamic: unsafe extern "system" fn(*mut std::ffi::c_void, i16) -> HRESULT =
+            std::mem::transmute(slot(25));
+        let get_drives: unsafe extern "system" fn(
+            *mut std::ffi::c_void,
+            *mut *mut std::ffi::c_void,
+        ) -> HRESULT = std::mem::transmute(slot(30));
+        put_dynamic(this, 0).ok().map_err(failed)?;
+        get_drives(this, &mut raw).ok().map_err(failed)?;
+    }
+    if raw.is_null() {
+        return Err("RDP drive sharing is unavailable".into());
+    }
+    let collection = unsafe { abi::IMsRdpDriveCollection::from_raw(raw) };
+    for (letter, drive) in abi::drives(&collection).map_err(failed)? {
+        abi::share(&drive, drives.contains(&letter)).map_err(failed)?;
+    }
+    Ok(())
+}
+
+pub fn local_drives() -> Vec<(char, &'static str)> {
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    let present = unsafe { GetLogicalDrives() };
+    ('A'..='Z')
+        .enumerate()
+        .filter(|(bit, _)| present & (1 << bit) != 0)
+        .map(|(_, letter)| {
+            let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
+            let kind = match unsafe { GetDriveTypeW(windows::core::PCWSTR(root.as_ptr())) } {
+                2 => "Removable",
+                4 => "Network",
+                5 => "CD/DVD",
+                _ => "Local disk",
+            };
+            (letter, kind)
+        })
+        .collect()
+}
+
+fn quality_policy(control: &IDispatch, quality: RdpQuality) -> std::result::Result<(), String> {
+    const WALLPAPER: i32 = 0x1;
+    const WINDOW_DRAG: i32 = 0x2;
+    const MENU_ANIMATION: i32 = 0x4;
+    const THEMES: i32 = 0x8;
+    const CURSOR_SHADOW: i32 = 0x20;
+    const FONT_SMOOTHING: i32 = 0x80;
+    const COMPOSITION: i32 = 0x100;
+    let (connection, flags, depth) = match quality {
+        RdpQuality::Automatic => return Ok(()),
+        RdpQuality::Lan => (6, FONT_SMOOTHING | COMPOSITION, 32),
+        RdpQuality::Vpn => (
+            4,
+            WALLPAPER | WINDOW_DRAG | MENU_ANIMATION | FONT_SMOOTHING | COMPOSITION,
+            32,
+        ),
+        RdpQuality::Slow => (
+            2,
+            WALLPAPER | WINDOW_DRAG | MENU_ANIMATION | THEMES | CURSOR_SHADOW,
+            16,
+        ),
+    };
+    let advanced = sub(control, w!("AdvancedSettings9"))?;
+    put(&advanced, w!("BandwidthDetection"), VARIANT::from(false))
+        .and_then(|()| {
+            put(
+                &advanced,
+                w!("NetworkConnectionType"),
+                VARIANT::from(connection),
+            )
+        })
+        .and_then(|()| put(&advanced, w!("PerformanceFlags"), VARIANT::from(flags)))
+        .and_then(|()| put(control, w!("ColorDepth"), VARIANT::from(depth)))
+        .map_err(|e| format!("RDP connection quality could not be set: {e}"))
+}
+
 /// IMsRdpClientNonScriptable5 (4F6996D5-D7B1-412C-B0FF-063718566907) slots from
 /// the same type library: 15 put_UIParentWindowHandle, 45 put_AllowCredentialSaving,
 /// 63 put_AllowPromptingForCredentials, 64 get_AllowPromptingForCredentials.
@@ -710,6 +877,7 @@ fn owns_focus(host: HWND, focused: HWND) -> bool {
 fn focus_desktop(parent: HWND, id: u64, sessions: &BTreeMap<u64, Session>) -> Option<bool> {
     let session = sessions.get(&id)?;
     if session.hidden
+        || session.clipped
         || session.closing
         || !session.started
         || !unsafe { IsWindowVisible(session.hwnd) }.as_bool()
@@ -950,9 +1118,11 @@ pub(crate) fn open_via(
             started: false,
             logged_on: false,
             size: (0, 0, 0),
+            display_retry: DisplayRetry::default(),
             bounds: None,
             placed_at: std::time::Instant::now(),
             hidden: true,
+            clipped: false,
             saved: None,
             cancelled: false,
             closing: false,
@@ -967,6 +1137,8 @@ pub(crate) fn open_via(
             _ole: ole,
         };
         apply_policy(&control, &session.profile)?;
+        quality_policy(&control, session.profile.rdp.quality)?;
+        drive_policy(&control, &session.profile.rdp.drives)?;
         fullscreen_policy(&control, &session.profile);
         let shortcuts = session.profile.rdp.remote_shortcuts();
         if shortcuts != 0 {
@@ -1174,7 +1346,18 @@ fn update_resolution(session: &mut Session, scale: u32) {
         return;
     };
     let (width, height) = desktop_size(width, height);
-    if !session.logged_on || session.size == (width, height, scale) {
+    let target = (width, height, scale);
+    if session.hidden || !session.logged_on {
+        return;
+    }
+    if session.size == target {
+        session.display_retry = DisplayRetry::default();
+        return;
+    }
+    if !session
+        .display_retry
+        .ready(target, std::time::Instant::now())
+    {
         return;
     }
     let (desktop, device) = scale_factors(scale);
@@ -1194,7 +1377,12 @@ fn update_resolution(session: &mut Session, scale: u32) {
     .map(VARIANT::from)
     .collect();
     if call(control, w!("UpdateSessionDisplaySettings"), args).is_ok() {
-        session.size = (width, height, scale);
+        session.size = target;
+        session.display_retry = DisplayRetry::default();
+    } else {
+        session
+            .display_retry
+            .failed(target, std::time::Instant::now());
     }
 }
 
@@ -1339,6 +1527,11 @@ fn status(id: u64, session: &mut Session) -> std::result::Result<Status, String>
         fullscreen: session.fullscreen.is_some(),
         #[cfg(feature = "capture")]
         remote_input_route: crate::rdp_keys::input_routes_to(session.input, session.hwnd),
+        #[cfg(feature = "capture")]
+        clipped: unsafe {
+            windows::Win32::Graphics::Gdi::GetWindowRgnBox(session.hwnd, &mut RECT::default()).0
+                != 0
+        },
         focus_result: None,
         bounds: session.bounds,
         remote_size: (session.size.0, session.size.1),
@@ -1348,11 +1541,55 @@ fn status(id: u64, session: &mut Session) -> std::result::Result<Status, String>
     })
 }
 
+fn menu_region(
+    hwnd: HWND,
+    bounds: Bounds,
+    cutout: Option<[i32; 4]>,
+) -> std::result::Result<(), String> {
+    use windows::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn,
+    };
+    let Some([left, top, right, bottom]) = cutout else {
+        return if unsafe { SetWindowRgn(hwnd, None, true) } != 0 {
+            Ok(())
+        } else {
+            Err("Cannot restore RDP window".into())
+        };
+    };
+    if left < 0
+        || top < 0
+        || right > bounds.width
+        || bottom > bounds.height
+        || right <= left
+        || bottom <= top
+    {
+        return Err("Invalid RDP menu rectangle".into());
+    }
+    unsafe {
+        let region = CreateRectRgn(0, 0, bounds.width, bounds.height);
+        if region.is_invalid() {
+            return Err("Cannot allocate RDP region".into());
+        }
+        let menu = CreateRectRgn(left, top, right, bottom);
+        let valid = !menu.is_invalid()
+            && CombineRgn(Some(region), Some(region), Some(menu), RGN_DIFF).0 != 0;
+        if !menu.is_invalid() {
+            let _ = DeleteObject(menu.into());
+        }
+        if !valid || SetWindowRgn(hwnd, Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
+            return Err("Cannot clip RDP window for the menu".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn perform(
     parent: usize,
     id: u64,
     action: Action,
     bounds: Option<Bounds>,
+    cutout: Option<[i32; 4]>,
     scale: Option<u32>,
     certificate: Option<Certificate>,
 ) -> std::result::Result<Option<Status>, String> {
@@ -1382,6 +1619,10 @@ pub fn perform(
                 let mut client = RECT::default();
                 unsafe { GetClientRect(parent, &mut client) }.map_err(|e| e.to_string())?;
                 bounds.validate(client.right, client.bottom)?;
+                if cutout.is_some() || session.clipped {
+                    menu_region(session.hwnd, bounds, cutout)?;
+                    session.clipped = cutout.is_some();
+                }
                 unsafe {
                     SetWindowPos(
                         session.hwnd,
@@ -1478,6 +1719,91 @@ pub fn perform(
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "Creates the installed Windows RDP control without connecting"]
+    fn installed_control_accepts_selected_drives_and_quality() {
+        let _ole = OleApartment::enter().unwrap();
+        let parent = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!(""),
+                windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                400,
+                300,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let bounds = Bounds {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+        };
+        let (hwnd, control) = create_control(parent, bounds, false).unwrap();
+        let read = |name| {
+            property(&sub(&control, w!("AdvancedSettings9")).unwrap(), name)
+                .ok()
+                .and_then(|v| i32::try_from(&v.0).ok())
+        };
+        eprintln!(
+            "defaults: detection {:?} connection {:?} flags {:?}",
+            read(w!("BandwidthDetection")),
+            read(w!("NetworkConnectionType")),
+            read(w!("PerformanceFlags"))
+        );
+        for (quality, connection, flags) in [
+            (RdpQuality::Lan, 6, 0x180),
+            (RdpQuality::Vpn, 4, 0x187),
+            (RdpQuality::Slow, 2, 0x2f),
+        ] {
+            quality_policy(&control, quality).unwrap();
+            assert_eq!(read(w!("NetworkConnectionType")), Some(connection));
+            assert_eq!(read(w!("PerformanceFlags")), Some(flags));
+        }
+        let states = || {
+            let mut raw = std::ptr::null_mut();
+            unsafe { control.query(&NON_SCRIPTABLE5, &mut raw) }
+                .ok()
+                .unwrap();
+            let settings = unsafe { IUnknown::from_raw(raw) };
+            let mut raw = std::ptr::null_mut();
+            unsafe {
+                let this = settings.as_raw();
+                let get: unsafe extern "system" fn(
+                    *mut std::ffi::c_void,
+                    *mut *mut std::ffi::c_void,
+                ) -> HRESULT = std::mem::transmute(*(*(this as *const *const usize)).add(30));
+                get(this, &mut raw).ok().unwrap();
+            }
+            let collection = unsafe { abi::IMsRdpDriveCollection::from_raw(raw) };
+            abi::drives(&collection)
+                .unwrap()
+                .iter()
+                .filter(|(_, drive)| abi::shared(drive).unwrap())
+                .map(|(letter, _)| *letter)
+                .collect::<String>()
+        };
+        eprintln!(
+            "drives {:?}, shared by default {:?}",
+            local_drives(),
+            states()
+        );
+        drive_policy(&control, &['C'].into()).unwrap();
+        assert_eq!(states(), "C");
+        drop(control);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+            let _ = DestroyWindow(parent);
+        }
+    }
+
+    #[test]
     fn rectangle_refuses_overflow_and_parent_escape() {
         for b in [
             Bounds {
@@ -1546,6 +1872,25 @@ mod tests {
         assert_eq!(desktop_size(64, 64), (200, 200));
         assert_eq!(desktop_size(20000, 9000), (8192, 8192));
     }
+    #[test]
+    fn display_failures_back_off_only_for_the_same_size_and_scale() {
+        use std::time::{Duration, Instant};
+        let mut retry = DisplayRetry::default();
+        let mut now = Instant::now();
+        let target = (1200, 800, 100);
+        for delay in [1, 2, 4, 8, 16, 30, 30] {
+            assert!(retry.ready(target, now));
+            retry.failed(target, now);
+            assert!(retry.ready((1200, 800, 125), now));
+            assert!(retry.ready((1400, 800, 100), now));
+            now += Duration::from_secs(delay);
+            assert!(!retry.ready(target, now - Duration::from_millis(1)));
+        }
+        let other = (1400, 800, 100);
+        retry.failed(other, now);
+        assert!(retry.ready(other, now + Duration::from_secs(1)));
+    }
+
     #[test]
     fn scale_factors_follow_windows_device_classes() {
         assert_eq!(scale_factors(50), (100, 100));

@@ -1,6 +1,6 @@
 // Runs only in capture builds after the Rust bootstrap created the RDP test-target
 // bookmark with a saved password (scripts/Test-RdpProduction.ps1). Drives the
-// production RDP pane: saved-password logon, still image under a menu, pane
+// production RDP pane: saved-password logon, live desktop under a menu, pane
 // resize with remote resolution, disconnect text and reconnect.
 import { invoke } from "@tauri-apps/api/core";
 
@@ -10,6 +10,7 @@ interface Status {
   finished: boolean;
   status: string;
   visible: boolean;
+  clipped: boolean;
   fullscreen: boolean;
   remote_input_route: boolean;
   bounds: { x: number; y: number; width: number; height: number } | null;
@@ -159,13 +160,36 @@ export async function checkRdpFixture(applyLayout: (n: number) => void) {
         clientY: r.bottom - 2,
       }),
     );
+    const liveBehindMenu = async () => {
+      const current = await status();
+      return (
+        current.id === firstId &&
+        current.connected &&
+        current.visible &&
+        current.clipped &&
+        !!document.querySelector(".context-menu") &&
+        !document.querySelector(".rdp-still")
+      );
+    };
+    await until(
+      liveBehindMenu,
+      "Tab menu clips the visible native desktop without a still",
+    );
+    const surface = document.querySelector<HTMLElement>(".rdp-surface")!;
+    const originalWidth = (await status()).remote_size[0];
+    surface.style.marginRight = "96px";
     await until(
       async () =>
-        !!document.querySelector(".context-menu") &&
-        !(await status()).visible &&
-        (document.querySelector<HTMLImageElement>(".rdp-still")?.naturalWidth ??
-          0) > 0,
-      "Overlapping menu hides the native control behind a loaded desktop still",
+        (await liveBehindMenu()) &&
+        (await status()).remote_size[0] < originalWidth,
+      "Remote resolution follows the live pane while the tab menu stays open",
+    );
+    surface.style.removeProperty("margin-right");
+    await until(
+      async () =>
+        (await liveBehindMenu()) &&
+        (await status()).remote_size[0] === originalWidth,
+      "The native pane expands again with the menu still open",
     );
     document.dispatchEvent(
       new PointerEvent("pointerdown", {
@@ -178,8 +202,9 @@ export async function checkRdpFixture(applyLayout: (n: number) => void) {
       async () =>
         !document.querySelector(".context-menu") &&
         (await status()).visible &&
+        !(await status()).clipped &&
         !document.querySelector(".rdp-still"),
-      "Closing the menu restores the live control and drops the still",
+      "Closing the menu restores the complete native window region",
     );
 
     const wide = (await status()).bounds!.width;
@@ -272,12 +297,15 @@ export async function checkRdpFixture(applyLayout: (n: number) => void) {
         20000,
       );
       await until(async () => {
-        const notice = document.querySelector(".app-notice.above-rdp");
+        const item = document.querySelector(".rdp-tools .transfer-done");
         const b = (await status()).bounds;
-        if (!notice || !b) return false;
-        const n = notice.getBoundingClientRect();
-        return n.bottom * window.devicePixelRatio <= b.y;
-      }, "The upload notice shows above the RDP desktop, not under it");
+        if (!item || !b || !item.textContent?.includes(dropped)) return false;
+        const row = item.getBoundingClientRect();
+        return (
+          row.height > 0 &&
+          Math.round(row.left * window.devicePixelRatio) >= b.x + b.width
+        );
+      }, "The completed upload is visible beside the native RDP desktop");
       button("Close remote tools")!.click();
       await until(
         () => !document.querySelector(".rdp-tools"),

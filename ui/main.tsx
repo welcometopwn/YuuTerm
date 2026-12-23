@@ -2,6 +2,7 @@ import {
   SessionStarts,
   RDP_TOOLS_KEY,
   changesRdpTarget,
+  needsRdpReconnect,
 } from "./session-starts";
 import {
   useCallback,
@@ -302,21 +303,32 @@ function App() {
 
   const toolsLive = (rdpId: number) =>
     lives.find((l) => l.profileId === RDP_TOOLS_KEY + rdpId);
-  const startTools = async (rdpId: number) => {
+  const autoTools = useRef(new Set<number>());
+  const startTools = async (rdpId: number, automatic = false) => {
     const key = RDP_TOOLS_KEY + rdpId;
     if (
       editingTarget.current.has(rdpId) ||
-      liveRef.current.some((l) => l.profileId === key)
+      liveRef.current.some(
+        (l) => l.profileId === key && !(automatic && l.meta?.finished),
+      )
     )
       return;
     const request = starting.current.begin(key);
     if (!request) return;
     try {
-      const { id, protocol, profileId } = await invoke<{
+      const started = await invoke<{
         id: number;
         protocol: Protocol;
         profileId: number;
-      }>("rdp_tools_start", { profileId: rdpId });
+      } | null>("rdp_tools_start", { profileId: rdpId, automatic });
+      if (!started) {
+        if (request.current())
+          setNotice(
+            "Remote tools need a sign-in. Choose Connect tools and save the password to connect automatically.",
+          );
+        return;
+      }
+      const { id, protocol, profileId } = started;
       if (!request.current()) {
         await closeLive({ id, profileId, protocol }).catch(error);
         return;
@@ -557,6 +569,10 @@ function App() {
           else if (b.prefs.profiles[0]?.protocol === "Vnc")
             void import("./fixture-vnc-checks")
               .then((m) => m.checkVncFixture())
+              .catch(error);
+          if (b.prefs.profiles[0]?.protocol === "Rdp" && scope === "rdp-extras")
+            void import("./fixture-rdp-extras")
+              .then((m) => m.checkRdpExtras())
               .catch(error);
           if (b.prefs.profiles[0]?.protocol === "Rdp" && scope === "rdp-power")
             void import("./fixture-rdp-checks")
@@ -964,6 +980,18 @@ function App() {
     const { meta: previous, profileId: owner } = live;
     // RDP remote-tools sessions show their files inside the tools panel.
     if (
+      meta.protocol === "Rdp" &&
+      meta.connected &&
+      !previous?.connected &&
+      !autoTools.current.has(id) &&
+      prefsRef.current.profiles.find((p) => p.id === owner)?.rdp
+        ?.tools_auto_connect
+    ) {
+      autoTools.current.add(id);
+      setRdpTools((t) => (t.includes(owner) ? t : [...t, owner]));
+      void startTools(owner, true);
+    }
+    if (
       owner < RDP_TOOLS_KEY &&
       meta.protocol === "Ssh" &&
       meta.connected &&
@@ -1115,7 +1143,16 @@ function App() {
         editingTarget.current.add(draft.id);
       }
       const p = await invoke<Preferences>("save_profile", {
-        profile: { ...draft, group: draft.group?.trim() ?? "" },
+        profile: {
+          ...draft,
+          group: draft.group?.trim() ?? "",
+          ...(draft.rdp && {
+            rdp: {
+              ...draft.rdp,
+              tools_username: draft.rdp.tools_username?.trim() ?? "",
+            },
+          }),
+        },
       });
       setPrefs(p);
       setDraft(null);
@@ -1127,7 +1164,7 @@ function App() {
         draft.protocol === "Rdp" &&
         live?.protocol === "Rdp" &&
         !live.meta?.finished &&
-        (before?.rdp?.clipboard ?? true) !== (draft.rdp?.clipboard ?? true)
+        needsRdpReconnect(before, draft)
       )
         await start(draft.id, "Rdp", true);
     } catch (e) {

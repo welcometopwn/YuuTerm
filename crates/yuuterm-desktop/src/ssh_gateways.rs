@@ -37,6 +37,93 @@ pub(crate) fn gateway_credential_owner(
     p
 }
 
+const TOOLS_LOGIN: u64 = 1 << 57;
+
+pub(crate) fn tools_credential_owner(rdp: &Profile) -> Option<Profile> {
+    if rdp.protocol != Protocol::Rdp || !rdp.rdp.separate_tools_login() {
+        return None;
+    }
+    let mut p = Profile {
+        id: TOOLS_LOGIN | rdp.id,
+        name: "Remote tools".into(),
+        temporary: rdp.temporary,
+        protocol: Protocol::Ssh,
+        host: rdp.host.clone(),
+        port: rdp.rdp.tools_port,
+        username: rdp.rdp.tools_username.clone(),
+        credential_id: rdp.rdp.tools_credential_id.clone(),
+        ..Default::default()
+    };
+    p.ssh.auth = SshAuth::Password;
+    Some(p)
+}
+
+pub(crate) fn carry_tools_credential(old: &Profile, new: &mut Profile) -> Option<Profile> {
+    new.rdp.tools_credential_id.clear();
+    let before = tools_credential_owner(old).filter(|p| !p.credential_id.is_empty())?;
+    if tools_credential_owner(new).is_some_and(|p| credentials::same_destination(&before, &p)) {
+        new.rdp.tools_credential_id = before.credential_id;
+        return None;
+    }
+    Some(before)
+}
+
+pub(crate) fn persist_login_id(
+    state: &Backend,
+    owner: &Profile,
+    identity: &str,
+) -> Result<(), String> {
+    if owner.protocol != Protocol::Ssh || owner.id & TOOLS_LOGIN == 0 {
+        return persist_credential_id(state, owner.id, identity);
+    }
+    let mut c = lock(&state.config)?;
+    let mut candidate = c.prefs.clone();
+    let profile = candidate
+        .profiles
+        .iter_mut()
+        .find(|p| {
+            tools_credential_owner(p)
+                .is_some_and(|p| p.id == owner.id && credentials::same_destination(&p, owner))
+        })
+        .ok_or("Session changed during sign-in; reconnect to sign in")?;
+    profile.rdp.tools_credential_id = identity.to_owned();
+    candidate.validate()?;
+    if c.can_save {
+        crate::config::save(&candidate)?;
+    }
+    c.prefs = candidate;
+    Ok(())
+}
+
+fn hop_account(
+    owner: &Profile,
+    profiles: &[Profile],
+    hop: &yuuterm_core::ResolvedGateway,
+) -> Result<Profile, String> {
+    match hop.source_profile_id {
+        Some(id) => profiles
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .ok_or("Gateway session no longer exists".into()),
+        None => Ok(gateway_credential_owner(owner, hop.index, &hop.hop)),
+    }
+}
+
+pub(crate) fn route_needs_prompt(owner: &Profile, profiles: &[Profile]) -> Result<bool, String> {
+    if owner.proxy.as_ref().is_some_and(|p| p.authenticate) {
+        return Ok(true);
+    }
+    for hop in yuuterm_core::resolve_gateways(owner, profiles)? {
+        if hop.hop.auth == SshAuth::Password
+            && !credentials::has_saved(&hop_account(owner, profiles, &hop)?)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The saved password of the hop that was refused (`None` = the target).
 pub(crate) fn take_refused<T>(
     rejected_gateway: Option<usize>,
@@ -81,18 +168,11 @@ pub(crate) fn sign_in(
     let mut hops = Vec::with_capacity(total);
     let mut saved = Vec::with_capacity(total);
     for r in resolved {
+        let account = hop_account(owner, &profiles, &r)?;
         let mut gateway = r.hop;
         let mut password = None;
         let mut used = None;
         if gateway.auth == SshAuth::Password {
-            let account = match r.source_profile_id {
-                Some(id) => profiles
-                    .iter()
-                    .find(|p| p.id == id)
-                    .cloned()
-                    .ok_or("Gateway session no longer exists")?,
-                None => gateway_credential_owner(owner, r.index, &gateway),
-            };
             let caption = format!("Gateway {} of {total} · {}", r.index + 1, gateway.host);
             let signed = credentials::resolve(parent, &account, &caption, 22)?
                 .ok_or("Sign-in cancelled; nothing was sent")?;
@@ -162,6 +242,11 @@ pub(crate) fn carry_gateway_credentials(old: &Profile, new: &mut Profile) -> Vec
 pub(crate) fn forget_passwords(profile: &Profile) {
     if let Err(e) = crate::rdp::forget_password(profile) {
         eprintln!("delete: saved password not removed: {e}");
+    }
+    if let Some(tools) = tools_credential_owner(profile)
+        && let Err(e) = crate::rdp::forget_password(&tools)
+    {
+        eprintln!("delete: remote-tools saved password not removed: {e}");
     }
     for (index, gateway) in profile.gateways.iter().enumerate() {
         if let yuuterm_core::Gateway::Manual(hop) = gateway
@@ -419,5 +504,78 @@ mod tests {
         assert_eq!(target, None);
         assert_eq!(gateways[0], Some("gw1"));
         assert_eq!(take_refused(Some(9), &mut target, &mut gateways), None);
+    }
+
+    #[test]
+    fn the_tools_login_follows_only_its_own_account_and_endpoint() {
+        let id = "a3bb189e-8bf9-3888-9912-ace4e6543002";
+        let mut old = Profile {
+            id: 7,
+            name: "Desktop".into(),
+            protocol: Protocol::Rdp,
+            host: "desktop.example".into(),
+            port: 3389,
+            username: "user".into(),
+            credential_id: "b3bb189e-8bf9-3888-9912-ace4e6543002".into(),
+            ..Default::default()
+        };
+        assert!(tools_credential_owner(&old).is_none());
+        old.rdp.tools_username = "admin".into();
+        old.rdp.tools_credential_id = id.into();
+        let view = tools_credential_owner(&old).unwrap();
+        assert_ne!(view.id, old.id);
+        assert_eq!((view.username.as_str(), view.port), ("admin", 22));
+        assert_eq!(view.credential_id, id);
+        view.validate().unwrap();
+
+        let mut same = old.clone();
+        same.rdp.tools_credential_id = "forged".into();
+        same.username = "other-desktop-user".into();
+        assert!(carry_tools_credential(&old, &mut same).is_none());
+        assert_eq!(same.rdp.tools_credential_id, id);
+
+        type Edit = fn(&mut Profile);
+        let edits: [Edit; 6] = [
+            |p| p.rdp.tools_username = "root".into(),
+            |p| p.rdp.tools_username.clear(),
+            |p| p.rdp.tools_port = 2222,
+            |p| p.rdp.tools_sign_in = yuuterm_core::RdpToolsSignIn::Agent,
+            |p| p.host = "elsewhere.example".into(),
+            |p| p.protocol = Protocol::Ssh,
+        ];
+        for edit in edits {
+            let mut changed = old.clone();
+            edit(&mut changed);
+            let forgotten = carry_tools_credential(&old, &mut changed).unwrap();
+            assert_eq!(forgotten.credential_id, id);
+            assert!(changed.rdp.tools_credential_id.is_empty());
+        }
+    }
+
+    #[test]
+    fn automatic_sign_in_stops_where_a_route_would_prompt() {
+        let mut p = Profile {
+            id: 7,
+            protocol: Protocol::Rdp,
+            host: "desktop.example".into(),
+            port: 3389,
+            ..Default::default()
+        };
+        assert!(!route_needs_prompt(&p, &[]).unwrap());
+        p.gateways = vec![yuuterm_core::Gateway::Manual(ManualGateway {
+            host: "jump.example".into(),
+            username: "user".into(),
+            auth: SshAuth::Password,
+            ..Default::default()
+        })];
+        assert!(route_needs_prompt(&p, &[]).unwrap());
+        p.gateways.clear();
+        p.proxy = Some(yuuterm_core::Proxy {
+            kind: yuuterm_core::ProxyKind::Socks5,
+            host: "proxy.example".into(),
+            port: 1080,
+            authenticate: true,
+        });
+        assert!(route_needs_prompt(&p, &[]).unwrap());
     }
 }

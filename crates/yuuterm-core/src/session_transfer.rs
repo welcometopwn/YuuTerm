@@ -53,7 +53,6 @@ pub fn export(prefs: &Preferences) -> Result<Vec<u8>, String> {
             .filter(|p| !p.temporary)
             .cloned()
             .map(|mut p| {
-                p.credential_id.clear();
                 for gateway in &mut p.gateways {
                     if let crate::Gateway::Saved { profile_id } = gateway {
                         let source = prefs
@@ -64,7 +63,7 @@ pub fn export(prefs: &Preferences) -> Result<Vec<u8>, String> {
                         *gateway = crate::Gateway::Manual(crate::gateway_from_profile(source));
                     }
                 }
-                crate::gateway::clear_gateway_credentials(&mut p);
+                p.clear_saved_logins();
                 Ok(p)
             })
             .collect::<Result<_, String>>()?,
@@ -94,15 +93,14 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Profile>, String> {
     check.validate()?;
     // Imports must not activate automatic local file writes at attacker-chosen paths.
     for p in &mut check.profiles {
-        p.logging = Default::default();
-        p.credential_id.clear();
+        p.clear_local_access();
+        p.clear_saved_logins();
         if p.gateways
             .iter()
             .any(|g| matches!(g, crate::Gateway::Saved { .. }))
         {
             return Err("Imported sessions cannot reference saved sessions as gateways".into());
         }
-        crate::gateway::clear_gateway_credentials(p);
     }
     Ok(check.profiles)
 }
@@ -139,9 +137,8 @@ fn merge_profiles(
         let mut p = source.clone();
         next = next.checked_add(1).ok_or("Session ID limit reached")?;
         p.id = next;
-        p.logging = Default::default();
-        p.credential_id.clear();
-        crate::gateway::clear_gateway_credentials(&mut p);
+        p.clear_local_access();
+        p.clear_saved_logins();
         p.temporary = false;
         if candidate.profiles.iter().any(|v| v.name == p.name) {
             for n in 1..=1001 {
@@ -360,6 +357,39 @@ mod tests {
         let saved = merge(&current, &incoming).unwrap();
         assert_eq!(saved.profiles.len(), 2);
         assert!(!saved.profiles[1].temporary);
+    }
+
+    #[test]
+    fn imports_never_share_drives_connect_tools_or_carry_their_login() {
+        let mut prefs = Preferences::fresh();
+        let mut desktop = Profile {
+            id: 1,
+            name: "Desktop".into(),
+            protocol: crate::Protocol::Rdp,
+            host: "desktop.example".into(),
+            port: 3389,
+            username: "LAB\\user".into(),
+            ..Default::default()
+        };
+        desktop.rdp.tools_username = "admin".into();
+        desktop.rdp.tools_credential_id = "a3bb189e-8bf9-3888-9912-ace4e6543002".into();
+        desktop.rdp.tools_auto_connect = true;
+        desktop.rdp.drives = ['C', 'D'].into();
+        desktop.rdp.quality = crate::RdpQuality::Vpn;
+        prefs.profiles = vec![desktop.clone()];
+        let bytes = export(&prefs).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("credential_id"));
+        let parsed = parse(&bytes).unwrap();
+        let merged = merge(&Preferences::fresh(), &[desktop]).unwrap();
+        for p in [&parsed[0], &merged.profiles[0]] {
+            assert!(p.rdp.drives.is_empty() && !p.rdp.tools_auto_connect);
+            assert!(p.rdp.tools_credential_id.is_empty());
+            assert_eq!(p.rdp.tools_username, "admin");
+            assert_eq!(p.rdp.quality, crate::RdpQuality::Vpn);
+        }
+        let copy = prefs.with_duplicate(1).unwrap();
+        assert!(copy.profiles[1].rdp.tools_credential_id.is_empty());
+        assert_eq!(copy.profiles[1].rdp.drives.len(), 2);
     }
 
     #[test]

@@ -75,9 +75,14 @@ pub(super) async fn forget_saved_password(
         .cloned()
         .ok_or("Session no longer exists")?;
     let previous = profile.clone();
-    tauri::async_runtime::spawn_blocking(move || rdp::forget_password(&profile))
-        .await
-        .map_err(|e| e.to_string())??;
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(tools) = ssh_gateways::tools_credential_owner(&profile) {
+            rdp::forget_password(&tools)?;
+        }
+        rdp::forget_password(&profile)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let mut c = lock(&state.config)?;
     let mut candidate = c.prefs.clone();
     if let Some(p) = candidate.profiles.iter_mut().find(|p| p.id == profile_id)
@@ -85,6 +90,11 @@ pub(super) async fn forget_saved_password(
         && p.credential_id == previous.credential_id
     {
         p.credential_id.clear();
+    }
+    if let Some(p) = candidate.profiles.iter_mut().find(|p| p.id == profile_id)
+        && p.rdp.tools_credential_id == previous.rdp.tools_credential_id
+    {
+        p.rdp.tools_credential_id.clear();
     }
     if c.can_save {
         config::save(&candidate)?;
@@ -166,6 +176,7 @@ pub(super) fn plan_profile_save(
     if profile.id == 0 {
         profile.credential_id.clear();
         ssh_gateways::carry_gateway_credentials(&Profile::default(), &mut profile);
+        ssh_gateways::carry_tools_credential(&Profile::default(), &mut profile);
         profile.id = candidate
             .profiles
             .iter()
@@ -188,6 +199,7 @@ pub(super) fn plan_profile_save(
             profile.credential_id.clear();
         }
         forget.extend(ssh_gateways::carry_gateway_credentials(old, &mut profile));
+        forget.extend(ssh_gateways::carry_tools_credential(old, &mut profile));
         *old = profile;
     }
     candidate.validate()?;

@@ -70,8 +70,13 @@ export interface Profile {
     keyboard?: "Remote" | "Local";
     local_task_view?: boolean;
     shortcut_overrides?: Partial<Record<RdpShortcut, "Remote" | "Local">>;
+    tools_port?: number;
     tools_sign_in?: RdpToolsSignIn;
     tools_key_file?: string;
+    tools_username?: string;
+    tools_auto_connect?: boolean;
+    drives?: string[];
+    quality?: RdpQuality;
   };
   local?: { shell: LocalShell; directory: string };
   vnc?: {
@@ -288,6 +293,13 @@ export const statisticsItems = [
   ["Kernel", "Kernel"],
 ] as const;
 export type StatisticsItem = (typeof statisticsItems)[number][0];
+export const rdpQualities = [
+  ["Automatic", "Automatic"],
+  ["Lan", "LAN (best picture)"],
+  ["Vpn", "VPN (fewer effects)"],
+  ["Slow", "Slow connection (16-bit color, no effects)"],
+] as const;
+export type RdpQuality = (typeof rdpQualities)[number][0];
 export type RdpToolsSignIn = "Password" | "Agent" | "KeyFile";
 export const rdpShortcuts = [
   ["Windows", "Windows key and Win shortcuts"],
@@ -301,8 +313,13 @@ export const rdpSettings = (p: Profile) => ({
   clipboard: true,
   audio: "Off" as "Local" | "Remote" | "Off",
   keyboard: "Remote" as "Remote" | "Local",
+  tools_port: 22,
   tools_sign_in: "Password" as RdpToolsSignIn,
   tools_key_file: "",
+  tools_username: "",
+  tools_auto_connect: false,
+  drives: [] as string[],
+  quality: "Automatic" as RdpQuality,
   ...p.rdp,
 });
 // Protocols with an integrated session adapter.

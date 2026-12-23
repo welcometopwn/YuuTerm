@@ -509,6 +509,7 @@ fn backend() -> Result<Backend, Box<dyn std::error::Error>> {
             | "rdp-hold"
             | "rdp-refused"
             | "rdp-power"
+            | "rdp-extras"
             | "rdp-network"
             | "quick-connect"
             | "ssh-password"
@@ -690,7 +691,7 @@ fn main() {
                     .map(|mut p| std::mem::take(&mut *p))
                     .unwrap_or_default()
                 {
-                    let _ = rdp::forget_password(&profile);
+                    ssh_gateways::forget_passwords(&profile);
                 }
                 if let Some(state) = window.try_state::<Backend>() {
                     ssh_gateways::cancel_all();
@@ -759,6 +760,7 @@ fn main() {
             profile_commands::forget_saved_password,
             profile_commands::pick_key_file,
             rdp_commands::rdp_ssh_available,
+            rdp_commands::local_drives,
             rdp_commands::rdp_certificate_remembered,
             rdp_commands::rdp_forget_certificate,
             session_commands::rdp_tools_start,
