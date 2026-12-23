@@ -19,21 +19,19 @@
 
 ## Features
 
-- **Saved sessions** — Organize connections in groups, search by name or host
-  and pin frequently used tabs.
-- **Workspace layout** — Arrange sessions in one, two or four resizable panes.
-  Move or swap panes, pop a terminal into its own window and save a workspace
-  to reopen the same sessions and layout later.
-- **SSH and SFTP** — Follow the shell's working directory in the file browser,
-  queue transfers and edit remote files in your own editor. Connect through
-  jump hosts and use SSH keys, the Windows SSH agent or X11 forwarding.
-- **Remote desktops** — Open RDP and VNC sessions in tabs or split panes.
-  On Windows hosts running OpenSSH, use the RDP sidebar for file transfers
-  and PowerShell.
-- **Terminal tools** — Search output, highlight keywords, log sessions and
-  broadcast input to selected terminals.
-- **Import and backup** — Import connections from MobaXterm, Royal TS CSV or
-  mRemoteNG XML. Back up sessions and saved passwords in an encrypted file.
+- **Saved sessions** — Session groups, search by name or host, pinned tabs
+  and custom tab colors.
+- **Workspaces** — Saved layouts with one, two or four panes, adjustable
+  splits and pop-out terminal windows.
+- **SSH** — Jump hosts, key files, Windows SSH agent support and X11 forwarding.
+- **SFTP** — A file browser that follows the shell's working directory,
+  queued transfers and remote file editing with upload on save.
+- **Remote desktops** — Full-screen RDP, view-only VNC and optional RDP tools
+  for file transfers and PowerShell over OpenSSH.
+- **Terminal tools** — Output search, keyword highlighting, session logs
+  and input broadcasting to selected terminals.
+- **Import and backup** — Session imports from MobaXterm, Royal TS CSV and
+  mRemoteNG XML, plus encrypted backups of sessions and saved passwords.
 
 ## Screenshots
 
