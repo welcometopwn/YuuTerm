@@ -173,6 +173,7 @@ export interface VncStatus {
   width: number;
   height: number;
   challenge: number;
+  view_only: boolean;
   clipboard_enabled: boolean;
   resize_enabled: boolean;
   resize_supported: boolean;

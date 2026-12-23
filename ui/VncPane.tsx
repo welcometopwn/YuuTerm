@@ -53,7 +53,12 @@ export function VncPane({
   const close = () => invoke("vnc_close", { id: live.id, remove: false });
   const send = useRef<(input: VncInput) => void>(() => {});
   send.current = (input) => {
-    if (!alive.current || !current.current?.connected) return;
+    if (
+      !alive.current ||
+      !current.current?.connected ||
+      current.current.view_only
+    )
+      return;
     const last = queue.current.at(-1);
     if (
       input.kind === "pointer" &&
@@ -144,7 +149,10 @@ export function VncPane({
         }
         if (el) {
           const shape = status.cursor;
-          if (!shape) {
+          if (status.view_only) {
+            cursorSerial.current = shape?.serial ?? 0;
+            el.style.cursor = "default";
+          } else if (!shape) {
             cursorSerial.current = 0;
             el.style.cursor = "";
           } else if (cursor) {
@@ -272,6 +280,8 @@ export function VncPane({
   const cancel = () => {
     void close().catch(onError);
   };
+  const buttonMask = (buttons: number) =>
+    (buttons & 1) | ((buttons & 4) >> 1) | ((buttons & 2) << 1);
   const mouse = (
     e: React.PointerEvent<HTMLCanvasElement>,
     buttons = e.buttons,
@@ -286,7 +296,7 @@ export function VncPane({
     );
     if (!p) return;
     // DOM bit order is left/right/middle; RFB is left/middle/right.
-    const mask = (buttons & 1) | ((buttons & 4) >> 1) | ((buttons & 2) << 1);
+    const mask = buttonMask(buttons);
     send.current({ kind: "pointer", buttons: mask, ...p });
   };
   return (
@@ -304,11 +314,13 @@ export function VncPane({
             </button>
           )}
           <small>
-            {status.resize_status && status.resize_status !== 0
-              ? "Server refused resize · scaled"
-              : status.resize_enabled && status.resize_supported
-                ? "Server resize enabled"
-                : "Desktop scaled"}
+            {status.view_only
+              ? "View only"
+              : status.resize_status && status.resize_status !== 0
+                ? "Server refused resize · scaled"
+                : status.resize_enabled && status.resize_supported
+                  ? "Server resize enabled"
+                  : "Desktop scaled"}
           </small>
         </div>
       )}
@@ -422,6 +434,7 @@ export function VncPane({
           e.preventDefault();
           onFocus();
           e.currentTarget.focus();
+          if (current.current?.view_only) return;
           e.currentTarget.setPointerCapture(e.pointerId);
           mouse(e);
         }}
@@ -444,13 +457,14 @@ export function VncPane({
             e.currentTarget.width,
             e.currentTarget.height,
           );
-          if (p) {
+          if (p && e.deltaY !== 0) {
+            const held = buttonMask(e.buttons);
             send.current({
               kind: "pointer",
-              buttons: e.deltaY < 0 ? 8 : 16,
+              buttons: held | (e.deltaY < 0 ? 8 : 16),
               ...p,
             });
-            send.current({ kind: "pointer", buttons: 0, ...p });
+            send.current({ kind: "pointer", buttons: held, ...p });
           }
         }}
       />

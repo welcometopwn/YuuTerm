@@ -1,5 +1,6 @@
+import { RefreshCw } from "lucide-react";
 import { StatisticsEditor } from "./StatisticsEditor";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LogRotationSettings } from "./LogRotationSettings";
 import { GatewayEditor } from "./GatewayEditor";
 import { invoke } from "@tauri-apps/api/core";
@@ -29,6 +30,57 @@ import { IconPicker } from "./SessionIcon";
 import { RdpCertificate } from "./RdpCertificate";
 import { type Theme } from "./themes";
 import { radioNavigation } from "./radio-navigation";
+
+type SerialDevice = { name: string; description: string };
+
+const baudRates = [
+  300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 28800, 38400, 57600, 115200,
+  230400, 460800, 921600, 1000000, 1500000, 2000000, 3000000, 4000000,
+];
+
+function BaudRate({
+  value,
+  onChange,
+}: {
+  value: number;
+  onChange: (rate: number) => void;
+}) {
+  const [custom, setCustom] = useState(() => !baudRates.includes(value));
+  return (
+    <>
+      <label>
+        Baud rate
+        <select
+          value={custom ? "custom" : value}
+          onChange={(e) => {
+            const next = e.target.value;
+            setCustom(next === "custom");
+            if (next !== "custom") onChange(Number(next));
+          }}
+        >
+          {baudRates.map((rate) => (
+            <option key={rate}>{rate}</option>
+          ))}
+          <option value="custom">Custom…</option>
+        </select>
+      </label>
+      {custom && (
+        <label>
+          Custom baud
+          <input
+            type="number"
+            min={50}
+            max={4000000}
+            required
+            value={value || ""}
+            onChange={(e) => onChange(Number(e.target.value))}
+          />
+        </label>
+      )}
+    </>
+  );
+}
+
 export function ProfileEditor({
   value: p,
   onChange: set,
@@ -82,25 +134,40 @@ export function ProfileEditor({
     if (!tabs.includes(tab)) setTab("connection");
   }, [tabs, tab]);
   const change = (patch: Partial<Profile>) => set({ ...p, ...patch });
-  const [ports, setPorts] = useState<string[]>([]);
+  const [ports, setPorts] = useState<SerialDevice[]>([]);
   const [portStatus, setPortStatus] = useState("");
+  const [checkingPorts, setCheckingPorts] = useState(false);
+  const portRequest = useRef(0);
   const refreshPorts = () => {
+    const request = ++portRequest.current;
+    setCheckingPorts(true);
     setPortStatus("Checking available ports…");
-    void invoke<string[]>("serial_ports")
+    void invoke<SerialDevice[]>("serial_ports")
       .then((names) => {
+        if (request !== portRequest.current) return;
         setPorts(names);
         setPortStatus(
           names.length
-            ? `${names.length} port(s) found`
-            : "No COM ports found; you can enter a device manually.",
+            ? `${names.length} COM ${names.length === 1 ? "port" : "ports"} found. Choose a device above.`
+            : "No COM ports found. Enter a device manually.",
         );
       })
-      .catch(() =>
-        setPortStatus(
-          "Port enumeration failed; enter the COM device manually.",
-        ),
-      );
+      .catch(() => {
+        if (request !== portRequest.current) return;
+        setPorts([]);
+        setPortStatus("Refresh failed. Enter a COM device manually.");
+      })
+      .finally(() => {
+        if (request === portRequest.current) setCheckingPorts(false);
+      });
   };
+  useEffect(() => {
+    if (p.protocol === "Serial") refreshPorts();
+    return () => {
+      portRequest.current++;
+    };
+  }, [p.protocol]);
+  const selectedPort = ports.find((port) => port.name === p.host);
   const ssh = (patch: Partial<Profile["ssh"]>) =>
     change({ ssh: { ...p.ssh, ...patch } });
   return (
@@ -250,7 +317,11 @@ export function ProfileEditor({
                   ? "Device"
                   : "Server"}
             </legend>
-            <div className="form-row">
+            <div
+              className={
+                p.protocol === "Serial" ? "form-row serial-device" : "form-row"
+              }
+            >
               <label className="protocol-field">
                 Protocol
                 <select
@@ -321,9 +392,28 @@ export function ProfileEditor({
                     value={p.host}
                     list={p.protocol === "Serial" ? "serial-ports" : undefined}
                     maxLength={253}
-                    onChange={(e) => change({ host: e.target.value })}
+                    onChange={(e) =>
+                      change({
+                        host:
+                          p.protocol === "Serial"
+                            ? e.target.value.trim().toUpperCase()
+                            : e.target.value,
+                      })
+                    }
                   />
                 </label>
+              )}
+              {p.protocol === "Serial" && (
+                <button
+                  type="button"
+                  className="refresh-ports"
+                  aria-label="Refresh COM ports"
+                  title="Refresh COM ports without opening them"
+                  onClick={refreshPorts}
+                  disabled={checkingPorts}
+                >
+                  <RefreshCw size={16} />
+                </button>
               )}
               {p.protocol !== "Serial" && p.protocol !== "Local" && (
                 <label className="port">
@@ -338,6 +428,106 @@ export function ProfileEditor({
                 </label>
               )}
             </div>
+            {p.protocol === "Serial" && (
+              <>
+                <datalist id="serial-ports">
+                  {ports.map((port) => (
+                    <option key={port.name} value={port.name}>
+                      {port.description}
+                    </option>
+                  ))}
+                </datalist>
+                <small className="port-status" role="status">
+                  {(!checkingPorts && selectedPort?.description) ||
+                    portStatus ||
+                    "Enter a port such as COM3 or refresh the list."}
+                </small>
+                <div className="form-row serial-fields">
+                  <BaudRate
+                    value={p.serial.baud_rate}
+                    onChange={(baud_rate) =>
+                      change({ serial: { ...p.serial, baud_rate } })
+                    }
+                  />
+                  <label>
+                    Flow control
+                    <select
+                      value={p.serial.flow_control}
+                      onChange={(e) =>
+                        change({
+                          serial: {
+                            ...p.serial,
+                            flow_control: e.target
+                              .value as Profile["serial"]["flow_control"],
+                          },
+                        })
+                      }
+                    >
+                      <option value="None">None</option>
+                      <option value="Software">XON/XOFF</option>
+                      <option value="Hardware">RTS/CTS</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="form-row serial-fields">
+                  <label>
+                    Data bits
+                    <select
+                      value={p.serial.data_bits}
+                      onChange={(e) =>
+                        change({
+                          serial: {
+                            ...p.serial,
+                            data_bits: Number(e.target.value),
+                          },
+                        })
+                      }
+                    >
+                      {[5, 6, 7, 8].map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Parity
+                    <select
+                      value={p.serial.parity}
+                      onChange={(e) =>
+                        change({
+                          serial: {
+                            ...p.serial,
+                            parity: e.target
+                              .value as Profile["serial"]["parity"],
+                          },
+                        })
+                      }
+                    >
+                      {["None", "Odd", "Even"].map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Stop bits
+                    <select
+                      value={p.serial.stop_bits}
+                      onChange={(e) =>
+                        change({
+                          serial: {
+                            ...p.serial,
+                            stop_bits: Number(e.target.value),
+                          },
+                        })
+                      }
+                    >
+                      {[1, 2].map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </>
+            )}
             {p.protocol === "Local" && (
               <label>
                 Start directory
@@ -358,6 +548,7 @@ export function ProfileEditor({
             )}
             {p.protocol !== "Serial" &&
               p.protocol !== "Telnet" &&
+              !(p.protocol === "Vnc" && p.vnc?.auth === "Vnc") &&
               p.protocol !== "Local" && (
                 <label>
                   Username
@@ -368,6 +559,31 @@ export function ProfileEditor({
                   />
                 </label>
               )}
+            {p.protocol === "Vnc" && (
+              <label>
+                Authentication inside TLS
+                <select
+                  value={p.vnc?.auth ?? "Plain"}
+                  onChange={(e) =>
+                    change({
+                      vnc: {
+                        ...p.vnc,
+                        auth: e.target.value as "Plain" | "Vnc",
+                      },
+                    })
+                  }
+                >
+                  <option value="Plain">
+                    Username and password (X509Plain)
+                  </option>
+                  <option value="Vnc">VNC password (X509Vnc)</option>
+                </select>
+                <small>
+                  Sign in through Windows after certificate verification.
+                  Changed certificates block the connection.
+                </small>
+              </label>
+            )}
             {p.protocol === "Rdp" && (
               <label>
                 Remote tools sign-in
@@ -491,111 +707,7 @@ export function ProfileEditor({
           </fieldset>
           {p.protocol === "Serial" && (
             <fieldset className="settings-card wide">
-              <legend>Serial port</legend>
-              <datalist id="serial-ports">
-                {ports.map((port) => (
-                  <option key={port} value={port} />
-                ))}
-              </datalist>
-              <button type="button" onClick={refreshPorts}>
-                Refresh COM ports
-              </button>
-              <small role="status">
-                {portStatus ||
-                  "Enter a COM device or refresh the list. Ports are not opened during discovery."}
-              </small>
-              <div className="form-row">
-                <label>
-                  Baud rate
-                  <input
-                    type="number"
-                    min={50}
-                    max={4000000}
-                    value={p.serial.baud_rate}
-                    onChange={(e) =>
-                      change({
-                        serial: {
-                          ...p.serial,
-                          baud_rate: Number(e.target.value),
-                        },
-                      })
-                    }
-                  />
-                </label>
-                <label>
-                  Data bits
-                  <select
-                    value={p.serial.data_bits}
-                    onChange={(e) =>
-                      change({
-                        serial: {
-                          ...p.serial,
-                          data_bits: Number(e.target.value),
-                        },
-                      })
-                    }
-                  >
-                    {[5, 6, 7, 8].map((v) => (
-                      <option key={v}>{v}</option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Parity
-                  <select
-                    value={p.serial.parity}
-                    onChange={(e) =>
-                      change({
-                        serial: {
-                          ...p.serial,
-                          parity: e.target.value as Profile["serial"]["parity"],
-                        },
-                      })
-                    }
-                  >
-                    {["None", "Odd", "Even"].map((v) => (
-                      <option key={v}>{v}</option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Stop bits
-                  <select
-                    value={p.serial.stop_bits}
-                    onChange={(e) =>
-                      change({
-                        serial: {
-                          ...p.serial,
-                          stop_bits: Number(e.target.value),
-                        },
-                      })
-                    }
-                  >
-                    {[1, 2].map((v) => (
-                      <option key={v}>{v}</option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              <label>
-                Flow control
-                <select
-                  value={p.serial.flow_control}
-                  onChange={(e) =>
-                    change({
-                      serial: {
-                        ...p.serial,
-                        flow_control: e.target
-                          .value as Profile["serial"]["flow_control"],
-                      },
-                    })
-                  }
-                >
-                  <option value="None">None</option>
-                  <option value="Software">XON/XOFF</option>
-                  <option value="Hardware">RTS/CTS</option>
-                </select>
-              </label>
+              <legend>Control lines</legend>
               <div className="form-row serial-lines">
                 <label>
                   <input

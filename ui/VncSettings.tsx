@@ -6,79 +6,45 @@ export function VncSettings({
   profile: Profile;
   onChange: (value: Partial<Profile>) => void;
 }) {
+  const settings = profile.vnc ?? { auth: "Plain" };
+  const update = (patch: Partial<typeof settings>) =>
+    onChange({ vnc: { ...settings, ...patch } });
+  const readOnly = !!settings.view_only;
   return (
-    <fieldset>
-      <legend>VNC security</legend>
-      <label>
-        Authentication inside TLS
-        <select
-          value={profile.vnc?.auth ?? "Plain"}
-          onChange={(e) =>
-            onChange({
-              vnc: { ...profile.vnc, auth: e.target.value as "Plain" | "Vnc" },
-            })
-          }
-        >
-          <option value="Plain">
-            VeNCrypt X509Plain (username and password)
-          </option>
-          <option value="Vnc">VeNCrypt X509Vnc (VNC password)</option>
-        </select>
+    <fieldset className="settings-card wide remote-desktop vnc-settings">
+      <legend>Remote desktop</legend>
+      <label className="check-label">
+        <input
+          type="checkbox"
+          checked={readOnly}
+          onChange={(e) => update({ view_only: e.target.checked })}
+        />
+        View only
       </label>
       <label className="check-label">
         <input
           type="checkbox"
-          checked={profile.vnc?.clipboard ?? false}
-          onChange={(e) =>
-            onChange({
-              vnc: {
-                auth: "Plain",
-                ...profile.vnc,
-                clipboard: e.target.checked,
-              },
-            })
-          }
+          disabled={readOnly}
+          checked={!readOnly && !!settings.resize_server}
+          onChange={(e) => update({ resize_server: e.target.checked })}
         />
-        Allow sending local clipboard text on explicit action
+        Resize the remote desktop to fit the pane
       </label>
       <label className="check-label">
         <input
           type="checkbox"
-          checked={profile.vnc?.resize_server ?? false}
-          onChange={(e) =>
-            onChange({
-              vnc: {
-                auth: "Plain",
-                ...profile.vnc,
-                resize_server: e.target.checked,
-              },
-            })
-          }
+          disabled={readOnly}
+          checked={!readOnly && !!settings.clipboard}
+          onChange={(e) => update({ clipboard: e.target.checked })}
         />
-        Request server resolution changes to fit the visible pane
+        Allow sending clipboard text
       </label>
-      <ul className="hint hint-list">
-        <li>
-          Certificates require validation or explicit trust; changed
-          certificates block.
-        </li>
-        <li>
-          Sign in with the Windows prompt. Choose "Remember me" to save the
-          password securely on this computer, just like SSH and RDP.
-        </li>
-        <li>
-          The desktop scales when resize is disabled, unsupported or refused.
-          Resizing can affect other clients of this desktop.
-        </li>
-        <li>
-          Quiet desktops stay connected; incomplete protocol messages time out
-          after 30 seconds.
-        </li>
-        <li>
-          Clipboard sending supports Latin-1 text up to 16 KiB; received
-          clipboard is always discarded.
-        </li>
-      </ul>
+      <small className="hint">
+        {readOnly
+          ? "View only blocks keyboard, mouse, clipboard and resize requests."
+          : "Resizing affects other viewers. Ctrl+V sends Latin-1 text up to 16 KiB when enabled."}{" "}
+        Reconnect to apply changes.
+      </small>
     </fieldset>
   );
 }

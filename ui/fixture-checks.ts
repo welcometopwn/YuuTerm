@@ -859,12 +859,16 @@ export async function checkFixture(ids: number[]) {
       () => field("Assert RTS").disabled,
       "RTS/CTS disables manual RTS to retain driver handshake ownership",
     );
-    button("Refresh COM ports")!.click();
+    document
+      .querySelector<HTMLButtonElement>(
+        'dialog[open] [aria-label="Refresh COM ports"]',
+      )!
+      .click();
     await until(
       () =>
-        !!document
-          .querySelector("dialog[open] small[role=status]")
-          ?.textContent?.match(/found|failed/),
+        !!document.querySelector("dialog[open] small[role=status]")
+          ?.textContent &&
+        !document.querySelector<HTMLButtonElement>(".refresh-ports")!.disabled,
       "COM enumeration returns an explicit result without connecting",
     );
     await until(

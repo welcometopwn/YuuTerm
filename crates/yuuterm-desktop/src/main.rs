@@ -306,7 +306,7 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, String> {
 }
 
 #[tauri::command]
-async fn serial_ports(window: WebviewWindow) -> Result<Vec<String>, String> {
+async fn serial_ports(window: WebviewWindow) -> Result<Vec<yuuterm_ssh::SerialDevice>, String> {
     main_only(&window)?;
     tauri::async_runtime::spawn_blocking(|| yuuterm_ssh::serial_ports().map_err(|e| e.to_string()))
         .await

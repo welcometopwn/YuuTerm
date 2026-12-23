@@ -96,8 +96,9 @@ impl DesktopVnc {
             height: 0,
             challenge: 0,
             prompt: None,
-            clipboard_enabled: profile.vnc.clipboard,
-            resize_enabled: profile.vnc.resize_server,
+            view_only: profile.vnc.view_only,
+            clipboard_enabled: profile.vnc.clipboard && !profile.vnc.view_only,
+            resize_enabled: profile.vnc.resize_server && !profile.vnc.view_only,
             resize_supported: false,
             resize_status: None,
             cursor: None,
@@ -157,6 +158,7 @@ struct Status {
     height: u16,
     challenge: u64,
     prompt: Option<Prompt>,
+    view_only: bool,
     clipboard_enabled: bool,
     resize_enabled: bool,
     resize_supported: bool,
@@ -638,6 +640,9 @@ fn validate_control(
     height: u16,
     resize_supported: bool,
 ) -> Result<(), String> {
+    if profile.vnc.view_only {
+        return Err("This VNC session is view-only".into());
+    }
     match command {
         Command::Clipboard { text } => {
             if !profile.vnc.clipboard {
@@ -808,6 +813,35 @@ mod control_tests {
             desktop.close_all();
         });
     }
+    #[test]
+    fn view_only_blocks_all_control_even_with_saved_send_preferences() {
+        let mut profile = Profile::default();
+        profile.vnc.view_only = true;
+        profile.vnc.clipboard = true;
+        profile.vnc.resize_server = true;
+        for command in [
+            Command::Key {
+                down: true,
+                keysym: 65,
+            },
+            Command::Pointer {
+                buttons: 1,
+                x: 1,
+                y: 1,
+            },
+            Command::Clipboard {
+                text: "sample".into(),
+            },
+            Command::Resize {
+                width: 800,
+                height: 600,
+            },
+            Command::ReleaseAll,
+        ] {
+            assert!(validate_control(&profile, &command, 640, 400, true).is_err());
+        }
+    }
+
     #[test]
     fn clipboard_and_resize_require_explicit_opt_in_and_validation() {
         let mut profile = Profile::default();

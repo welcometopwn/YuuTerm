@@ -5,6 +5,21 @@
 import { invoke } from "@tauri-apps/api/core";
 export async function checkVncRealServer() {
   const checks: string[] = [];
+  const isolate = (event: Event) => {
+    if (event.isTrusted && event.target instanceof HTMLCanvasElement)
+      event.stopImmediatePropagation();
+  };
+  const events = [
+    "pointermove",
+    "pointerdown",
+    "pointerup",
+    "wheel",
+    "keydown",
+    "keyup",
+    "keypress",
+    "paste",
+  ];
+  for (const event of events) window.addEventListener(event, isolate, true);
   const marker = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const until = async (check: () => boolean, name: string, ms = 60000) => {
@@ -98,6 +113,55 @@ export async function checkVncRealServer() {
     button("Trust this certificate")!.click();
     await signIn("First connection");
     const firstId = surface()!.dataset.vncId;
+    if (
+      document.querySelector(".vnc-actions small")?.textContent === "View only"
+    ) {
+      if (button("Send clipboard text"))
+        throw Error("Clipboard action available in view-only mode");
+      const c = canvas()!;
+      const r = c.getBoundingClientRect();
+      c.focus();
+      for (const [text, code] of [
+        ["x", "KeyX"],
+        ["Enter", "Enter"],
+      ]) {
+        key(c, "keydown", text, code);
+        key(c, "keyup", text, code);
+      }
+      const point = {
+        clientX: r.left + 32,
+        clientY: r.top + 32,
+        bubbles: true,
+      };
+      c.dispatchEvent(new PointerEvent("pointermove", point));
+      c.dispatchEvent(new WheelEvent("wheel", { ...point, deltaY: -100 }));
+      for (const command of [
+        { kind: "key", down: true, keysym: 120 },
+        { kind: "pointer", buttons: 0, x: 32, y: 32 },
+        { kind: "resize", width: 800, height: 600 },
+        { kind: "clipboard", text: "view-only-check" },
+      ]) {
+        let blocked = false;
+        try {
+          await invoke("vnc_input", {
+            id: Number(firstId),
+            commands: [command],
+          });
+        } catch (error) {
+          blocked = String(error).includes("view-only");
+        }
+        if (!blocked)
+          throw Error("View-only control was not rejected: " + command.kind);
+        checks.push("View-only rejects " + command.kind);
+      }
+      await sleep(1200);
+      if (!painted() || document.querySelector(".app-notice"))
+        throw Error("View-only desktop did not stay connected");
+      checks.push("View-only desktop stays connected");
+      await invoke("capture_report", { checks, passed: true });
+      await invoke("capture_ready", { terminalReady: true });
+      return;
+    }
 
     // Resize opt-in: the server desktop follows the visible pane size.
     const pane = () => {
@@ -239,6 +303,7 @@ export async function checkVncRealServer() {
 
     // Clipboard opt-in: explicit review, then ClientCutText. The server
     // answers with its own clipboard text, which must be discarded silently.
+    if (refused) await sleep(11000);
     button("Send clipboard text")!.click();
     await until(
       () =>
@@ -315,5 +380,8 @@ export async function checkVncRealServer() {
       passed: false,
     });
     throw error;
+  } finally {
+    for (const event of events)
+      window.removeEventListener(event, isolate, true);
   }
 }

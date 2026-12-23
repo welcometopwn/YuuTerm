@@ -9,6 +9,57 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use yuuterm_core::{Profile, SerialFlow, SerialParity};
 
+#[derive(Debug, serde::Serialize)]
+pub struct SerialDevice {
+    name: String,
+    description: String,
+}
+
+pub fn serial_ports() -> Result<Vec<SerialDevice>> {
+    Ok(devices(serialport::available_ports()?))
+}
+
+fn devices(ports: Vec<serialport::SerialPortInfo>) -> Vec<SerialDevice> {
+    use serialport::SerialPortType;
+    let mut found = std::collections::BTreeMap::new();
+    for port in ports {
+        let name = port.port_name.to_ascii_uppercase();
+        let Some(number) = name.strip_prefix("COM").and_then(|n| n.parse::<u16>().ok()) else {
+            continue;
+        };
+        if number == 0 || name != format!("COM{number}") {
+            continue;
+        }
+        let description = match port.port_type {
+            SerialPortType::UsbPort(usb) => {
+                let product: String = usb
+                    .product
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(72)
+                    .collect();
+                let title = if product.trim().is_empty() {
+                    "USB"
+                } else {
+                    product.trim()
+                };
+                format!("{title} · {:04X}:{:04X}", usb.vid, usb.pid)
+            }
+            SerialPortType::BluetoothPort => "Bluetooth".into(),
+            SerialPortType::PciPort => "PCI".into(),
+            SerialPortType::Unknown => String::new(),
+        };
+        let device = SerialDevice { name, description };
+        if device.description.is_empty() {
+            found.entry(number).or_insert(device);
+        } else {
+            found.insert(number, device);
+        }
+    }
+    found.into_values().take(256).collect()
+}
+
 pub async fn run(
     profile: Profile,
     commands: mpsc::Receiver<Command>,
@@ -100,9 +151,12 @@ fn pump<P: Read + Write + LineBreak + ?Sized>(
 ) -> Result<()> {
     let mut terminal = Terminal::new();
     let mut buffer = [0; 16384];
+    let mut burst = 0;
+    let mut started = Instant::now();
     while !cancel.is_cancelled() {
-        // One command per read bounds input/output starvation. Each OS read/write
-        // has a 100 ms timeout; cancellation is checked between calls.
+        if burst == 0 {
+            started = Instant::now();
+        }
         match commands.try_recv() {
             Ok(Command::Input(bytes)) => {
                 let end = Instant::now() + Duration::from_secs(2);
@@ -131,6 +185,13 @@ fn pump<P: Read + Write + LineBreak + ?Sized>(
                         }
                     }
                 }
+                burst += 1;
+                if burst < 16
+                    && started.elapsed() < Duration::from_millis(10)
+                    && !commands.is_empty()
+                {
+                    continue;
+                }
             }
             Ok(Command::Resize { rows, cols }) => {
                 terminal.resize(rows, cols);
@@ -153,6 +214,7 @@ fn pump<P: Read + Write + LineBreak + ?Sized>(
         if cancel.is_cancelled() {
             break;
         }
+        burst = 0;
         match port.read(&mut buffer) {
             Ok(0) => std::thread::sleep(Duration::from_millis(10)),
             Ok(n) => {
@@ -252,6 +314,58 @@ mod tests {
         })
         .0
     }
+    #[test]
+    fn ports_are_numeric_unique_and_exclude_usb_serial_numbers() {
+        use serialport::{SerialPortInfo, SerialPortType, UsbPortInfo};
+        let mut ports: Vec<_> = [
+            "COM10", "com2", "COM0", "COM01", "COM+3", "COM65536", "COM2",
+        ]
+        .into_iter()
+        .map(|name| SerialPortInfo {
+            port_name: name.into(),
+            port_type: SerialPortType::Unknown,
+        })
+        .collect();
+        ports.push(SerialPortInfo {
+            port_name: "COM2".into(),
+            port_type: SerialPortType::UsbPort(UsbPortInfo {
+                vid: 0x10c4,
+                pid: 0xea60,
+                product: Some("CP210x".into()),
+                serial_number: Some("private-id".into()),
+                manufacturer: None,
+            }),
+        });
+        let found = devices(ports);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].name, "COM2");
+        assert_eq!(found[0].description, "CP210x · 10C4:EA60");
+        assert_eq!(found[1].name, "COM10");
+    }
+
+    #[test]
+    fn short_queued_keystrokes_are_written_before_the_next_read() {
+        let (tx, rx) = mpsc::channel(32);
+        for b in b"console" {
+            tx.try_send(Command::Input(vec![*b])).unwrap();
+        }
+        let mut device = Device {
+            input: vec![],
+            reads: 3,
+            breaks: 0,
+            refuse_break: false,
+        };
+        let _ = pump(
+            &mut device,
+            rx,
+            state(),
+            Arc::new(|| {}),
+            None,
+            CancellationToken::new(),
+        );
+        assert_eq!(device.input, b"console");
+    }
+
     #[test]
     fn serial_worker_preserves_raw_bytes_partial_writes_and_reports_removal() {
         let (tx, rx) = mpsc::channel(32);

@@ -10,6 +10,7 @@ pub enum VncAuth {
 #[serde(default, deny_unknown_fields)]
 pub struct VncSettings {
     pub auth: VncAuth,
+    pub view_only: bool,
     pub clipboard: bool,
     pub resize_server: bool,
 }

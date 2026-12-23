@@ -74,7 +74,12 @@ export interface Profile {
     tools_key_file?: string;
   };
   local?: { shell: LocalShell; directory: string };
-  vnc?: { auth: "Plain" | "Vnc"; clipboard?: boolean; resize_server?: boolean };
+  vnc?: {
+    auth: "Plain" | "Vnc";
+    view_only?: boolean;
+    clipboard?: boolean;
+    resize_server?: boolean;
+  };
   // Backend-owned identity of a saved password; never edited in the UI.
   credential_id?: string;
   /** SSH gateways (jump hosts) in connection order; absent or empty is direct. */
@@ -353,6 +358,8 @@ export const protocolLabel = (p: Protocol) =>
 export const sessionDetail = (p: Profile) =>
   p.protocol === "Local"
     ? localShellLabel(p.local?.shell ?? "PowerShell")
-    : p.host;
+    : p.protocol === "Serial" && p.host
+      ? `${p.host} · ${p.serial.baud_rate} baud · ${p.serial.data_bits}${p.serial.parity[0]}${p.serial.stop_bits}`
+      : p.host;
 
 export type CursorStyle = "Block" | "Underline" | "Bar";
