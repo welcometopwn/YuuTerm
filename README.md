@@ -27,9 +27,9 @@
 - **SSH and SFTP** — Follow the shell's working directory in the file browser,
   queue transfers and edit remote files in your own editor. Connect through
   jump hosts and use SSH keys, the Windows SSH agent or X11 forwarding.
-- **Remote desktops** — Run RDP full screen or beside a terminal. With OpenSSH
-  on the Windows host, browse files and open PowerShell alongside RDP.
-  VNC supports view-only sessions.
+- **Remote desktops** — Open RDP and VNC sessions in tabs or split panes.
+  On Windows hosts running OpenSSH, use the RDP sidebar for file transfers
+  and PowerShell.
 - **Terminal tools** — Search output, highlight keywords, log sessions and
   broadcast input to selected terminals.
 - **Import and backup** — Import connections from MobaXterm, Royal TS CSV or
