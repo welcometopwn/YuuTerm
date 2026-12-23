@@ -1,59 +1,86 @@
-# YuuTerm
+<p align="center">
+  <img src="crates/yuuterm-desktop/icons/icon.png" width="72" height="72" alt="">
+</p>
 
-A terminal and remote session manager for Windows. SSH with a file browser,
-RDP, VNC, Telnet, serial ports and local shells, all in one window.
+<h1 align="center">YuuTerm</h1>
 
-![YuuTerm with a project overview and terminal themes in two local sessions](docs/images/yuuterm.png)
+<p align="center">
+  A terminal and remote session manager for Windows.<br>
+  SSH and SFTP, RDP, VNC, Telnet, serial ports and local shells in one window.
+</p>
 
-Heavily vibe-coded. This is a preview, so expect bugs.
+<p align="center">
+  <a href="https://github.com/welcometopwn/YuuTerm/releases"><strong>Download for Windows x64</strong></a>
+  &nbsp; · &nbsp; <a href="docs/building.md">Build from source</a>
+  &nbsp; · &nbsp; <a href="SECURITY.md">Security</a>
+</p>
+
+![Four SSH panes with sample output and host statistics from a local test server](docs/images/yuuterm.png)
 
 ## Features
 
-- **Sessions:** SSH, RDP, VNC, Telnet, serial (COM) and local shells
-  (PowerShell, Command Prompt, Git Bash, WSL); saved sessions in groups, quick
-  connect from the search field
-- **SSH gateways:** SSH, RDP, VNC and Telnet sessions through jump hosts
-- **SFTP file browser** next to the SSH terminal: upload, download, rename,
-  permissions (rwx/octal), and editing in your own editor with upload on save
-- **X11 forwarding** over SSH with a bundled X server
-- **Layout:** reorderable tabs, resizable split panes, pop-out terminals,
-  saved workspaces and native RDP full screen
-- **Backups:** export sessions and saved passwords in an encrypted file
-- **Broadcast:** type into several sessions at once
-- **Terminal:** comes in different themes, with keyword highlighting, search and
-  session logs
-- **Credentials:** passwords in the Windows Credential Manager, SSH agent or key
-  files
+- **Saved sessions** — Organize connections in groups, search by name or host
+  and pin frequently used tabs.
+- **Workspace layout** — Arrange sessions in one, two or four resizable panes.
+  Move or swap panes, pop a terminal into its own window and save a workspace
+  to reopen the same sessions and layout later.
+- **SSH and SFTP** — Follow the shell's working directory in the file browser,
+  queue transfers and edit remote files in your own editor. Connect through
+  jump hosts and use SSH keys, the Windows SSH agent or X11 forwarding.
+- **Remote desktops** — Run RDP full screen or beside a terminal. With OpenSSH
+  on the Windows host, browse files and open PowerShell alongside RDP.
+  VNC supports view-only sessions.
+- **Terminal tools** — Search output, highlight keywords, log sessions and
+  broadcast input to selected terminals.
+- **Import and backup** — Import connections from MobaXterm, Royal TS CSV or
+  mRemoteNG XML. Back up sessions and saved passwords in an encrypted file.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/ansi.png"><img src="docs/images/ansi.png" alt="Two local terminals showing an ANSI sunset and six color palettes"></a>
+      <br><strong>Terminal preview</strong>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/themes.png"><img src="docs/images/themes.png" alt="Twelve built-in themes with a live Catppuccin Mocha preview"></a>
+      <br><strong>Theme gallery</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <a href="docs/images/rdp.png"><img src="docs/images/rdp.png" alt="RDP session editor with clipboard, audio and keyboard settings"></a>
+      <br><strong>Session settings</strong>
+    </td>
+    <td align="center">
+      <a href="docs/images/statistics.png"><img src="docs/images/statistics.png" alt="SSH host statistics with a preview of the selected metrics"></a>
+      <br><strong>Host statistics</strong>
+    </td>
+  </tr>
+</table>
 
 ## Download
 
-Get the installer or the portable ZIP from the
-[releases page](https://github.com/welcometopwn/yuuterm/releases).
+[Download YuuTerm for Windows x64](https://github.com/welcometopwn/YuuTerm/releases)
+as an **installer** or a **portable ZIP**.
 
-The builds aren't signed yet, so SmartScreen will probably warn you about an
-unknown publisher. If WebView2 is missing, Windows asks you to install it.
+Both versions store saved passwords in Windows Credential Manager.
 
-Settings stay on your PC, and saved passwords go into the Windows Credential
-Manager. The portable version keeps its settings next to the exe.
+Heavily vibe-coded. This is a preview, so expect bugs. The Windows builds are
+unsigned and SmartScreen may warn you about an unknown publisher.
 
-YuuTerm checks GitHub at startup and shows release notes once per version.
-Turn this off in Settings > General. Open Settings > About to check manually.
-Installed copies can download a verified update on request and install it
-when you quit. Portable copies link to the release page.
+## Build from source
 
-## Building
-
-You need Rust, Node.js, WebView2 and the Visual Studio Build Tools (C++ desktop
-workload and Windows SDK). Then:
+On Windows x64, install Rust, Node.js 23.6 or later, WebView2 and the Visual
+Studio C++ Build Tools with the Windows SDK. Run these commands from the
+repository root.
 
 ```powershell
 npm ci
 npm run desktop:build
 ```
 
-Details are in [docs/building.md](docs/building.md). See also
-[SECURITY.md](SECURITY.md) and the [third-party licenses](THIRD_PARTY_NOTICES.md).
+See [Building and packaging](docs/building.md) for the full setup.
 
-## License
-
-[MIT](LICENSE), © 2026 welcometopwn
+[MIT](LICENSE) © 2026 welcometopwn · [Third-party licenses](THIRD_PARTY_NOTICES.md)
