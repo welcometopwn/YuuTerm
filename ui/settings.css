@@ -535,6 +535,7 @@ dialog.session-editor .settings-panels > [role="tabpanel"]:not([hidden]) {
 }
 dialog.session-editor #session-panel-connection:not([hidden]) {
   grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  grid-template-rows: max-content;
 }
 .session-editor .settings-panels fieldset {
   margin: 0;
@@ -571,6 +572,34 @@ dialog.session-editor #session-panel-connection:not([hidden]) {
 .session-editor :is(small, .hint) {
   font-size: 12.5px;
   line-height: 1.5;
+}
+.session-editor .serial-device {
+  align-items: flex-end;
+}
+.session-editor .serial-device label,
+.session-editor .serial-fields label {
+  margin: 0;
+}
+.session-editor .refresh-ports {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+}
+.session-editor .port-status {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+}
+.session-editor .serial-fields {
+  margin-top: 14px;
+}
+.session-editor .serial-fields input {
+  min-height: 34px;
+}
+.session-editor .serial-lines {
+  column-gap: 36px;
 }
 .session-editor .check-label,
 .session-editor .serial-lines label {
@@ -644,6 +673,10 @@ dialog.session-editor #session-panel-connection:has(.remote-desktop) {
 }
 .session-editor .dialog-actions .warning {
   margin: 0 auto 0 0;
+}
+.session-editor .vnc-settings .hint {
+  display: block;
+  margin-top: 6px;
 }
 .session-editor .advanced summary {
   color: var(--accent);
@@ -740,6 +773,9 @@ dialog.session-editor #session-panel-connection:has(.remote-desktop) {
   .session-editor .form-row .protocol-field,
   .session-editor .form-row > label {
     flex-basis: 100%;
+  }
+  .session-editor .serial-device > label:not(.protocol-field) {
+    flex: 1;
   }
   .session-editor .settings-columns {
     grid-template-columns: 1fr;

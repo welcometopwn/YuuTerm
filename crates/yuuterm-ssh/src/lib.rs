@@ -40,24 +40,7 @@ pub struct Hop {
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// Enumeration does not open a port or change device control lines.
-pub fn serial_ports() -> anyhow::Result<Vec<String>> {
-    let mut names: Vec<_> = serialport::available_ports()?
-        .into_iter()
-        .map(|p| p.port_name)
-        .filter(|name| {
-            name.strip_prefix("COM").is_some_and(|s| {
-                s.bytes().all(|b| b.is_ascii_digit())
-                    && !s.starts_with('0')
-                    && s.parse::<u16>().is_ok_and(|n| n > 0)
-            })
-        })
-        .take(256)
-        .collect();
-    names.sort();
-    names.dedup();
-    Ok(names)
-}
+pub use serial::{SerialDevice, serial_ports};
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct TrustPrompt {

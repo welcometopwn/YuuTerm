@@ -7932,7 +7932,7 @@ dependencies = [
 
 [[package]]
 name = "yuuterm"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "eframe",
  "image",
@@ -7944,7 +7944,7 @@ dependencies = [
 
 [[package]]
 name = "yuuterm-core"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "base64 0.23.1",
  "csv",
@@ -7957,7 +7957,7 @@ dependencies = [
 
 [[package]]
 name = "yuuterm-desktop"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -7987,7 +7987,7 @@ dependencies = [
 
 [[package]]
 name = "yuuterm-ssh"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

@@ -432,6 +432,18 @@ export async function checkDialogLayout(
   input(override, original);
   document.getElementById("session-tab-connection")!.click();
   await pause();
+  const summary = connection.querySelector<HTMLElement>(".session-summary")!;
+  const summaryFits = () =>
+    summary.clientHeight > 0 &&
+    box(summary).bottom <= box(connection.querySelector("fieldset")).top &&
+    summary.scrollHeight <= summary.clientHeight + 1 &&
+    Array.from(summary.children).every((child) => {
+      const rect = box(child);
+      return (
+        !rect.height ||
+        (rect.top >= box(summary).top && rect.bottom <= box(summary).bottom)
+      );
+    });
   const protocol = connection.querySelector<HTMLSelectElement>(
     ".protocol-field select",
   )!;
@@ -466,6 +478,113 @@ export async function checkDialogLayout(
           (value === "Telnet" || value === "Serial"),
       value + " keeps the editor size, fields, warnings and footer aligned",
     );
+    connection.style.maxHeight = "420px";
+    await until(
+      summaryFits,
+      value + " keeps the full summary at reduced height",
+    );
+    connection.style.removeProperty("max-height");
+    if (value === "Vnc") {
+      input(
+        connection.querySelector<HTMLInputElement>(
+          'input[placeholder="A name you recognize"]',
+        )!,
+        "Support desktop",
+      );
+      await pause();
+      const [view, resize, clipboard] =
+        connection.querySelectorAll<HTMLInputElement>(".vnc-settings input");
+      resize.click();
+      await pause();
+      view.click();
+      await until(
+        () =>
+          view.checked &&
+          resize.disabled &&
+          !resize.checked &&
+          clipboard.disabled,
+        "View-only VNC disables remote changes",
+      );
+      connection.scrollTop = 0;
+      await until(
+        () => box(clipboard).bottom <= box(footer).top,
+        "All VNC controls fit above the footer",
+      );
+      await still("vnc-settings");
+      view.click();
+      await until(
+        () => !resize.disabled && resize.checked && !clipboard.disabled,
+        "Leaving view-only restores the chosen resize preference",
+      );
+      const auth = connection.querySelector<HTMLSelectElement>(
+        'select:has(option[value="Plain"])',
+      )!;
+      auth.value = "Vnc";
+      auth.dispatchEvent(new Event("change", { bubbles: true }));
+      await until(
+        () =>
+          !Array.from(connection.querySelectorAll("label")).some(
+            (l) => l.textContent?.trim() === "Username",
+          ),
+        "VNC password mode hides the unused username",
+      );
+    }
+    if (value === "Serial") {
+      const device = connection.querySelector<HTMLInputElement>(
+        'input[list="serial-ports"]',
+      )!;
+      const refresh =
+        connection.querySelector<HTMLButtonElement>(".refresh-ports")!;
+      const rate = connection.querySelector<HTMLSelectElement>(
+        ".serial-fields select",
+      )!;
+      const selectRate = (v: string) => {
+        rate.value = v;
+        rate.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      input(
+        connection.querySelector<HTMLInputElement>(
+          'input[placeholder="A name you recognize"]',
+        )!,
+        "Serial console",
+      );
+      await pause();
+      input(device, "com7");
+      await pause();
+      selectRate("custom");
+      await pause();
+      const custom = connection.querySelector<HTMLInputElement>(
+        '.serial-fields input[type="number"]',
+      )!;
+      input(custom, "250000");
+      await until(
+        () =>
+          custom.value === "250000" &&
+          rate.value === "custom" &&
+          custom.validity.valid &&
+          connection.scrollWidth <= connection.clientWidth + 1,
+        "Custom baud rates remain editable without horizontal overflow",
+      );
+      selectRate("9600");
+      await until(
+        () =>
+          rate.value === "9600" &&
+          !custom.isConnected &&
+          Math.abs(box(device).bottom - box(refresh).bottom) < 2 &&
+          box(device).right <= box(refresh).left,
+        "Standard baud rates replace custom input and COM refresh aligns with the device",
+      );
+      connection.scrollTop = 0;
+      await still("serial-device");
+      refresh.click();
+      await until(
+        () =>
+          !refresh.disabled &&
+          device.value === "COM7" &&
+          !!summary.textContent?.includes("9600 baud · 8N1"),
+        "Refreshing ports preserves the manual COM device",
+      );
+    }
     if (value === "Rdp") {
       input(
         connection.querySelector<HTMLInputElement>(
@@ -500,6 +619,10 @@ export async function checkDialogLayout(
       const exceptions =
         connection.querySelector<HTMLDetailsElement>(".rdp-shortcuts")!;
       exceptions.open = true;
+      await until(
+        summaryFits,
+        "Expanded RDP shortcuts preserve the full summary",
+      );
       const routes = exceptions.querySelectorAll("select");
       routes[1].value = "Local";
       routes[1].dispatchEvent(new Event("change", { bubbles: true }));
