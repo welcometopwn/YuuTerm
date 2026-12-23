@@ -592,6 +592,66 @@ export async function checkDialogLayout(
         )!,
         "Desktop preview",
       );
+      await find("ssh port");
+      const sshPort = document.activeElement as HTMLInputElement;
+      await until(
+        () =>
+          sshPort.closest("label")?.textContent?.trim() === "SSH port" &&
+          sshPort.value === "22",
+        "RDP remote tools default to SSH port 22",
+      );
+      const desktopPort =
+        connection.querySelector<HTMLInputElement>(".port input")!;
+      input(sshPort, "2222");
+      await pause();
+      await until(
+        () => sshPort.value === "2222" && desktopPort.value === "3389",
+        "Changing the SSH port leaves the RDP port unchanged",
+      );
+      await find("ssh user name");
+      const toolsUser = document.activeElement as HTMLInputElement;
+      input(toolsUser, "Local Admin");
+      const autoTools = connection.querySelector<HTMLInputElement>(
+        '[aria-label="Connect remote tools automatically"]',
+      )!;
+      autoTools.click();
+      await until(
+        () => toolsUser.value === "Local Admin" && autoTools.checked,
+        "Remote tools accept their own user name and automatic connection",
+      );
+      toolsUser.scrollIntoView({ block: "center" });
+      await still("rdp-tools-account");
+      const quality = Array.from(
+        connection.querySelectorAll<HTMLSelectElement>(
+          ".remote-desktop select",
+        ),
+      ).find((s) => s.value === "Automatic")!;
+      quality.value = "Vpn";
+      quality.dispatchEvent(new Event("change", { bubbles: true }));
+      const drives =
+        connection.querySelector<HTMLDetailsElement>(".rdp-drives")!;
+      const share = () =>
+        drives.querySelector<HTMLInputElement>('[aria-label="Share drive C"]');
+      await until(
+        () =>
+          !!share() &&
+          !drives.querySelector("input:checked") &&
+          !!drives.querySelector("summary")?.textContent?.includes("none"),
+        "Local drives are listed and none is shared by default",
+      );
+      drives.open = true;
+      share()!.click();
+      await until(
+        () =>
+          quality.value === "Vpn" &&
+          !!drives.querySelector("summary")?.textContent?.includes("C:") &&
+          connection.scrollWidth <= connection.clientWidth + 1,
+        "A single drive and a quality profile can be chosen without overflow",
+      );
+      drives.scrollIntoView({ block: "center" });
+      await still("rdp-drives");
+      share()!.click();
+      drives.open = false;
       await find("windows key");
       await until(
         () =>

@@ -175,9 +175,34 @@ pub struct RdpSettings {
     pub shortcut_overrides: std::collections::BTreeMap<RdpShortcut, RdpKeyboard>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_task_view: bool,
+    pub tools_port: u16,
     /// How the remote tools (an SSH session to the same host) sign in.
     pub tools_sign_in: RdpToolsSignIn,
     pub tools_key_file: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tools_username: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tools_credential_id: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tools_auto_connect: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub drives: std::collections::BTreeSet<char>,
+    #[serde(skip_serializing_if = "RdpQuality::is_automatic")]
+    pub quality: RdpQuality,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RdpQuality {
+    #[default]
+    Automatic,
+    Lan,
+    Vpn,
+    Slow,
+}
+impl RdpQuality {
+    fn is_automatic(&self) -> bool {
+        *self == Self::Automatic
+    }
 }
 impl Default for RdpSettings {
     fn default() -> Self {
@@ -187,13 +212,41 @@ impl Default for RdpSettings {
             keyboard: RdpKeyboard::default(),
             shortcut_overrides: Default::default(),
             local_task_view: false,
+            tools_port: 22,
             tools_sign_in: RdpToolsSignIn::default(),
             tools_key_file: String::new(),
+            tools_username: String::new(),
+            tools_credential_id: String::new(),
+            tools_auto_connect: false,
+            drives: Default::default(),
+            quality: RdpQuality::default(),
         }
     }
 }
 
 impl RdpSettings {
+    pub fn separate_tools_login(&self) -> bool {
+        self.tools_sign_in == RdpToolsSignIn::Password && !self.tools_username.is_empty()
+    }
+
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.tools_username.len() > 256
+            || self.tools_username.chars().any(char::is_control)
+            || self.tools_username.trim() != self.tools_username
+        {
+            return Err(
+                "The SSH user name has up to 256 bytes, no control characters or outer spaces.",
+            );
+        }
+        if !self.tools_credential_id.is_empty() && !valid_credential_id(&self.tools_credential_id) {
+            return Err("Invalid saved-password identity.");
+        }
+        if !self.drives.iter().all(char::is_ascii_uppercase) {
+            return Err("Shared drives must be drive letters from A to Z.");
+        }
+        Ok(())
+    }
+
     pub fn remote_shortcuts(&self) -> u32 {
         use RdpShortcut::*;
         [Windows, AltTab, AltEsc, CtrlEsc, CtrlShiftEsc]
@@ -469,6 +522,18 @@ impl Default for Profile {
 }
 
 impl Profile {
+    pub(crate) fn clear_saved_logins(&mut self) {
+        self.credential_id.clear();
+        self.rdp.tools_credential_id.clear();
+        gateway::clear_gateway_credentials(self);
+    }
+
+    pub(crate) fn clear_local_access(&mut self) {
+        self.logging = Default::default();
+        self.rdp.drives.clear();
+        self.rdp.tools_auto_connect = false;
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         session_icon::validate(&self.icon)?;
         if !self.mac_address.is_empty() {
@@ -478,6 +543,7 @@ impl Profile {
             return Err("Invalid saved-password identity.");
         }
         self.logging.validate()?;
+        self.rdp.validate()?;
         for value in [
             &self.ssh.agent_pipe,
             &self.ssh.key_file,
@@ -546,6 +612,9 @@ impl Profile {
             }
         } else if self.port == 0 && self.protocol != Protocol::Local {
             return Err("Port must be between 1 and 65535.");
+        }
+        if self.protocol == Protocol::Rdp && self.rdp.tools_port == 0 {
+            return Err("Remote tools SSH port must be between 1 and 65535.");
         }
         if !(50..=4_000_000).contains(&self.serial.baud_rate)
             || !(5..=8).contains(&self.serial.data_bits)
@@ -688,9 +757,72 @@ mod tests {
     }
 
     #[test]
+    fn rdp_tools_port_is_independent_of_the_desktop_port() {
+        let mut profile = Profile {
+            name: "Desktop".into(),
+            host: "desktop.invalid".into(),
+            protocol: Protocol::Rdp,
+            username: "test".into(),
+            port: 3389,
+            ..Default::default()
+        };
+        profile.rdp.tools_port = 2222;
+        profile.validate().unwrap();
+        let saved = serde_json::to_string(&profile).unwrap();
+        let restored: Profile = serde_json::from_str(&saved).unwrap();
+        assert_eq!((restored.port, restored.rdp.tools_port), (3389, 2222));
+        profile.rdp.tools_port = 0;
+        assert!(profile.validate().is_err());
+    }
+
+    #[test]
+    fn rdp_extras_stay_off_and_unwritten_until_chosen() {
+        let old: RdpSettings = serde_json::from_str("{}").unwrap();
+        assert!(old.tools_username.is_empty() && !old.tools_auto_connect);
+        assert!(old.drives.is_empty() && old.quality == RdpQuality::Automatic);
+        let written = serde_json::to_string(&old).unwrap();
+        for field in [
+            "tools_username",
+            "tools_credential_id",
+            "tools_auto_connect",
+            "drives",
+            "quality",
+        ] {
+            assert!(!written.contains(field), "{field}");
+        }
+        let chosen: RdpSettings = serde_json::from_str(
+            r#"{"tools_username":"admin","tools_auto_connect":true,"drives":["D","C"],"quality":"Slow"}"#,
+        )
+        .unwrap();
+        assert!(chosen.separate_tools_login());
+        let again: RdpSettings =
+            serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
+        assert_eq!(again.drives.iter().collect::<String>(), "CD");
+        assert_eq!(again.quality, RdpQuality::Slow);
+        assert!(again.validate().is_ok());
+        let key = RdpSettings {
+            tools_sign_in: RdpToolsSignIn::Agent,
+            ..chosen.clone()
+        };
+        assert!(!key.separate_tools_login());
+        for bad in [
+            r#"{"tools_username":" admin"}"#,
+            r#"{"tools_username":"a\nb"}"#,
+            r#"{"tools_credential_id":"nope"}"#,
+            r#"{"drives":["c"]}"#,
+            r#"{"drives":["*"]}"#,
+        ] {
+            let settings: RdpSettings = serde_json::from_str(bad).unwrap();
+            assert!(settings.validate().is_err(), "{bad}");
+        }
+        assert!(serde_json::from_str::<RdpSettings>(r#"{"drives":["C:"]}"#).is_err());
+    }
+
+    #[test]
     fn rdp_tools_sign_in_defaults_to_password_for_older_bookmarks() {
         let old: RdpSettings = serde_json::from_str(r#"{"clipboard":false}"#).unwrap();
         assert_eq!(old.tools_sign_in, RdpToolsSignIn::Password);
+        assert_eq!(old.tools_port, 22);
         assert!(!old.clipboard);
         let agent: RdpSettings = serde_json::from_str(r#"{"tools_sign_in":"Agent"}"#).unwrap();
         assert_eq!(agent.tools_sign_in, RdpToolsSignIn::Agent);

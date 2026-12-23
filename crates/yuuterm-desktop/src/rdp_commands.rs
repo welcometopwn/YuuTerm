@@ -98,12 +98,14 @@ pub(super) async fn rdp_ssh_available(
         .profiles
         .iter()
         .find(|p| p.id == profile_id && p.protocol == yuuterm_core::Protocol::Rdp)
-        .map(direct_probe_host)
+        .map(direct_probe_endpoint)
         .ok_or("RDP session no longer exists")?;
-    let Some(host) = host else { return Ok(None) };
+    let Some((host, port)) = host else {
+        return Ok(None);
+    };
     tauri::async_runtime::spawn_blocking(move || {
         use std::net::ToSocketAddrs;
-        let addresses = (host.as_str(), 22)
+        let addresses = (host.as_str(), port)
             .to_socket_addrs()
             .map_err(|e| e.to_string())?;
         Ok(Some(addresses.take(4).any(|address| {
@@ -113,6 +115,16 @@ pub(super) async fn rdp_ssh_available(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn local_drives(
+    window: WebviewWindow,
+) -> Result<Vec<(char, &'static str)>, String> {
+    main_only(&window)?;
+    tauri::async_runtime::spawn_blocking(rdp::local_drives)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// One Connect (certificate read plus control Connect) per RDP session at a
@@ -188,6 +200,7 @@ pub(super) async fn rdp_session(
     id: u64,
     action: String,
     bounds: Option<[i32; 4]>,
+    cutout: Option<[i32; 4]>,
     scale: Option<u32>,
 ) -> Result<serde_json::Value, String> {
     main_only(&window)?;
@@ -285,7 +298,15 @@ pub(super) async fn rdp_session(
     let (sender, receiver) = tokio::sync::oneshot::channel();
     window
         .run_on_main_thread(move || {
-            let _ = sender.send(rdp::perform(parent, id, action, bounds, scale, certificate));
+            let _ = sender.send(rdp::perform(
+                parent,
+                id,
+                action,
+                bounds,
+                cutout,
+                scale,
+                certificate,
+            ));
         })
         .map_err(|e| e.to_string())?;
     let status = receiver
@@ -356,8 +377,8 @@ pub(super) async fn rdp_probe_report(
 }
 
 // A direct probe would disclose the destination outside the configured route.
-fn direct_probe_host(profile: &Profile) -> Option<String> {
-    (!profile.uses_route()).then(|| profile.host.clone())
+fn direct_probe_endpoint(profile: &Profile) -> Option<(String, u16)> {
+    (!profile.uses_route()).then(|| (profile.host.clone(), profile.rdp.tools_port))
 }
 
 #[cfg(test)]
@@ -371,9 +392,10 @@ mod tests {
             host: "desktop.invalid".into(),
             ..Default::default()
         };
+        profile.rdp.tools_port = 2222;
         assert_eq!(
-            direct_probe_host(&profile).as_deref(),
-            Some("desktop.invalid")
+            direct_probe_endpoint(&profile),
+            Some(("desktop.invalid".into(), 2222))
         );
         profile.proxy = Some(Proxy {
             kind: ProxyKind::Socks5,
@@ -381,9 +403,9 @@ mod tests {
             port: 1080,
             authenticate: false,
         });
-        assert_eq!(direct_probe_host(&profile), None);
+        assert_eq!(direct_probe_endpoint(&profile), None);
         profile.proxy = None;
         profile.gateways.push(Gateway::Saved { profile_id: 17 });
-        assert_eq!(direct_probe_host(&profile), None);
+        assert_eq!(direct_probe_endpoint(&profile), None);
     }
 }

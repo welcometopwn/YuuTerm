@@ -4,6 +4,7 @@ import {
   SessionStarts,
   RDP_TOOLS_KEY,
   changesRdpTarget,
+  needsRdpReconnect,
 } from "../ui/session-starts.ts";
 import { blankProfile } from "../ui/types.ts";
 
@@ -62,6 +63,42 @@ test("RDP target changes are distinct from presentation and clipboard edits", ()
       ...p,
       name: "New",
       rdp: { ...p.rdp, clipboard: false },
+    }),
+    false,
+  );
+});
+
+test("only negotiated RDP channels reconnect a running desktop", () => {
+  const p = {
+    ...blankProfile(),
+    protocol: "Rdp" as const,
+    host: "a.invalid",
+    rdp: { clipboard: true, audio: "Off" as const },
+  };
+  const rdp = (extra: object) => ({ ...p, rdp: { ...p.rdp, ...extra } });
+  assert.equal(needsRdpReconnect(p, p), false);
+  assert.equal(
+    needsRdpReconnect(p, rdp({ drives: [], quality: "Automatic" })),
+    false,
+  );
+  assert.equal(
+    needsRdpReconnect(
+      p,
+      rdp({ tools_username: "admin", tools_auto_connect: true }),
+    ),
+    false,
+  );
+  assert.equal(
+    needsRdpReconnect(rdp({ drives: ["C", "D"] }), rdp({ drives: ["D", "C"] })),
+    false,
+  );
+  assert.equal(needsRdpReconnect(rdp({ drives: ["C"] }), p), true);
+  assert.equal(needsRdpReconnect(p, rdp({ quality: "Slow" })), true);
+  assert.equal(needsRdpReconnect(p, rdp({ clipboard: false })), true);
+  assert.equal(
+    needsRdpReconnect(p, {
+      ...rdp({ quality: "Slow" }),
+      protocol: "Ssh" as const,
     }),
     false,
   );

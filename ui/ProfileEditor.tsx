@@ -13,6 +13,8 @@ import { X11Settings } from "./X11Settings";
 import {
   tabColors,
   type TabColor,
+  type RdpQuality,
+  rdpQualities,
   rdpSettings,
   rdpShortcuts,
   protocolLabel,
@@ -28,6 +30,7 @@ import { TerminalPreview } from "./TerminalPreview";
 import { Modal } from "./Modal";
 import { IconPicker } from "./SessionIcon";
 import { RdpCertificate } from "./RdpCertificate";
+import { RdpDrives } from "./RdpDrives";
 import { type Theme } from "./themes";
 import { radioNavigation } from "./radio-navigation";
 
@@ -168,6 +171,8 @@ export function ProfileEditor({
     };
   }, [p.protocol]);
   const selectedPort = ports.find((port) => port.name === p.host);
+  const rdp = (part: Partial<NonNullable<Profile["rdp"]>>) =>
+    change({ rdp: { ...rdpSettings(p), ...part } });
   const ssh = (patch: Partial<Profile["ssh"]>) =>
     change({ ssh: { ...p.ssh, ...patch } });
   return (
@@ -584,41 +589,6 @@ export function ProfileEditor({
                 </small>
               </label>
             )}
-            {p.protocol === "Rdp" && (
-              <label>
-                Remote tools sign-in
-                <select
-                  value={p.rdp?.tools_sign_in ?? "Password"}
-                  onChange={(e) =>
-                    change({
-                      rdp: {
-                        ...rdpSettings(p),
-                        tools_sign_in: e.target.value as RdpToolsSignIn,
-                      },
-                    })
-                  }
-                >
-                  <option value="Password">Password of this account</option>
-                  <option value="Agent">SSH key from the Windows agent</option>
-                  <option value="KeyFile">Private-key file</option>
-                </select>
-              </label>
-            )}
-            {p.protocol === "Rdp" && p.rdp?.tools_sign_in === "KeyFile" && (
-              <label>
-                Remote tools private-key path
-                <KeyFileInput
-                  label="Remote tools private-key path"
-                  value={p.rdp?.tools_key_file ?? ""}
-                  onChange={(tools_key_file) =>
-                    change({ rdp: { ...rdpSettings(p), tools_key_file } })
-                  }
-                />
-                <small>
-                  An encrypted key asks for its passphrase when connecting.
-                </small>
-              </label>
-            )}
             {p.protocol === "Ssh" && (
               <>
                 <label>
@@ -757,8 +727,9 @@ export function ProfileEditor({
                 Share the clipboard with the remote computer
               </label>
               <small>
-                Saving a change reconnects a running session; open programs on
-                the remote computer stay open.
+                Changing the clipboard, shared drives or connection quality
+                reconnects a running session; open programs on the remote
+                computer stay open.
               </small>
               <div className="settings-columns">
                 <label>
@@ -798,7 +769,33 @@ export function ProfileEditor({
                     <option value="Local">On this computer</option>
                   </select>
                 </label>
+                <label>
+                  Connection quality
+                  <select
+                    value={p.rdp?.quality ?? "Automatic"}
+                    onChange={(e) =>
+                      change({
+                        rdp: {
+                          ...rdpSettings(p),
+                          quality: e.target.value as RdpQuality,
+                        },
+                      })
+                    }
+                  >
+                    {rdpQualities.map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
+              <RdpDrives
+                value={p.rdp?.drives ?? []}
+                onChange={(drives) =>
+                  change({ rdp: { ...rdpSettings(p), drives } })
+                }
+              />
               <details className="rdp-shortcuts">
                 <summary>Shortcut exceptions</summary>
                 <p className="hint">
@@ -869,6 +866,85 @@ export function ProfileEditor({
                 profileId={savedRdp ? p.id : 0}
                 viaGateway={!!p.proxy || !!p.gateways?.length}
               />
+            </fieldset>
+          )}
+          {p.protocol === "Rdp" && (
+            <fieldset className="settings-card wide remote-tools-settings">
+              <legend>Remote tools</legend>
+              <div className="form-row">
+                <label>
+                  Remote tools sign-in
+                  <select
+                    value={p.rdp?.tools_sign_in ?? "Password"}
+                    onChange={(e) =>
+                      rdp({ tools_sign_in: e.target.value as RdpToolsSignIn })
+                    }
+                  >
+                    <option value="Password">Password</option>
+                    <option value="Agent">
+                      SSH key from the Windows agent
+                    </option>
+                    <option value="KeyFile">Private-key file</option>
+                  </select>
+                </label>
+                <label>
+                  SSH user name
+                  <input
+                    value={p.rdp?.tools_username ?? ""}
+                    maxLength={256}
+                    placeholder="Same as the remote desktop"
+                    onChange={(e) => rdp({ tools_username: e.target.value })}
+                  />
+                </label>
+                <label className="port">
+                  SSH port
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    required
+                    value={p.rdp?.tools_port ?? 22}
+                    onChange={(e) =>
+                      rdp({ tools_port: Number(e.target.value) })
+                    }
+                  />
+                </label>
+              </div>
+              {p.rdp?.tools_sign_in === "KeyFile" && (
+                <label>
+                  Remote tools private-key path
+                  <KeyFileInput
+                    label="Remote tools private-key path"
+                    value={p.rdp?.tools_key_file ?? ""}
+                    onChange={(tools_key_file) => rdp({ tools_key_file })}
+                  />
+                  <small>
+                    An encrypted key asks for its passphrase when connecting.
+                  </small>
+                </label>
+              )}
+              {(p.rdp?.tools_sign_in ?? "Password") === "Password" &&
+                !!p.rdp?.tools_username && (
+                  <small>
+                    This user's password is saved separately in the Windows
+                    Credential Manager.
+                  </small>
+                )}
+              <label className="check-label">
+                <input
+                  type="checkbox"
+                  aria-label="Connect remote tools automatically"
+                  checked={p.rdp?.tools_auto_connect ?? false}
+                  onChange={(e) =>
+                    rdp({ tools_auto_connect: e.target.checked })
+                  }
+                />
+                Connect remote tools automatically
+              </label>
+              <small>
+                Opens the tools once the desktop is connected. Passwords must be
+                saved first; no sign-in prompt appears on its own.
+              </small>
             </fieldset>
           )}
         </div>

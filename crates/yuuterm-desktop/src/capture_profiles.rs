@@ -1,4 +1,4 @@
-use super::{Config, credentials, gateway_capture, lock};
+use super::{Config, credentials, gateway_capture, lock, ssh_gateways};
 use std::sync::Mutex;
 use yuuterm_core::{Profile, config::Preferences};
 
@@ -38,6 +38,18 @@ pub(super) fn rdp_fixture() -> Result<Config, Box<dyn std::error::Error>> {
         }
         _ => {}
     }
+    let extras = std::env::var("YUUTERM_CAPTURE_SCOPE").as_deref() == Ok("rdp-extras");
+    if extras {
+        profile.rdp.tools_username = var("YUUTERM_RDP_FIXTURE_TOOLS_USER")?;
+        profile.rdp.tools_auto_connect = true;
+        profile.rdp.drives = var("YUUTERM_RDP_FIXTURE_DRIVES")?.chars().collect();
+        profile.rdp.quality = match var("YUUTERM_RDP_FIXTURE_QUALITY")?.as_str() {
+            "Lan" => yuuterm_core::RdpQuality::Lan,
+            "Vpn" => yuuterm_core::RdpQuality::Vpn,
+            "Slow" => yuuterm_core::RdpQuality::Slow,
+            _ => yuuterm_core::RdpQuality::Automatic,
+        };
+    }
     let two = std::env::var("YUUTERM_CAPTURE_SCOPE").as_deref() == Ok("ssh-two");
     if two || std::env::var("YUUTERM_CAPTURE_SCOPE").as_deref() == Ok("ssh-password") {
         profile.name = "SSH password fixture".into();
@@ -69,6 +81,18 @@ pub(super) fn rdp_fixture() -> Result<Config, Box<dyn std::error::Error>> {
         &credentials::Secret::new(password.as_bytes().to_vec())?,
     )?;
     profile.credential_id = identity.as_local_metadata().to_owned();
+    if extras && let Ok(secret) = var("YUUTERM_RDP_FIXTURE_TOOLS_PASSWORD") {
+        let secret = zeroize::Zeroizing::new(secret);
+        let identity = credentials::StorageIdentity::fresh()?;
+        profile.rdp.tools_credential_id = identity.as_local_metadata().to_owned();
+        let owner = ssh_gateways::tools_credential_owner(&profile)
+            .ok_or("The remote-tools fixture needs its own account")?;
+        credentials::store(
+            &credentials::Target::for_profile(&owner, &identity)?,
+            &owner.username,
+            &credentials::Secret::new(secret.as_bytes().to_vec())?,
+        )?;
+    }
     let mut profiles = vec![profile.clone()];
     if std::env::var("YUUTERM_CAPTURE_SCOPE").as_deref() == Ok("rdp-splits") {
         let mut ssh = Profile {

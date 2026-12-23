@@ -1,6 +1,6 @@
 use crate::{
     credentials::{self, Secret, StorageIdentity, Target},
-    ssh_gateways::gateway_credential_owner,
+    ssh_gateways::{gateway_credential_owner, tools_credential_owner},
 };
 use aes_gcm::{AeadInOut, Aes256Gcm, KeyInit};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -85,9 +85,16 @@ pub fn open(bytes: &[u8], passphrase: &Secret) -> Result<Contents, String> {
 // used for password storage. Never look up a credential from incoming metadata.
 struct Entry {
     profile: usize,
-    gateway: Option<usize>,
+    slot: Slot,
     account: String,
     password: Secret,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    Session,
+    Gateway(usize),
+    Tools,
 }
 
 pub struct Passwords(Vec<Entry>);
@@ -138,7 +145,7 @@ fn encode(
         return Err("Backup settings exceed 1 MiB".into());
     }
     // Reserve before writing secrets so growing the buffer leaves no old copy.
-    let slots: usize = prefs.profiles.iter().map(|p| 1 + p.gateways.len()).sum();
+    let slots: usize = prefs.profiles.iter().map(|p| 2 + p.gateways.len()).sum();
     let mut data = Zeroizing::new(Vec::with_capacity(
         8 + settings.len() + metadata.len() + slots * (2560 + 256 + 8) + TAG,
     ));
@@ -187,6 +194,10 @@ fn encode(
                     p.name
                 )
             })?;
+        }
+        if let Some(tools) = tools_credential_owner(p) {
+            write(Some(&tools))
+                .map_err(|e| format!("{e} for remote tools of session “{}”", p.name))?;
         }
     }
     Ok((data, count))
@@ -251,24 +262,29 @@ fn decode_version(mut data: &[u8], v2: bool) -> Result<Contents, String> {
         if p.temporary {
             return Err(INVALID.into());
         }
-        for gateway in std::iter::once(None).chain((0..p.gateways.len()).map(Some)) {
+        let tools = tools_credential_owner(p).map(|_| Slot::Tools);
+        for slot in std::iter::once(Slot::Session)
+            .chain((0..p.gateways.len()).map(Slot::Gateway))
+            .chain(tools)
+        {
             let bytes = read_field(&mut data, 2560)?;
             if bytes.is_empty() {
                 continue;
             }
-            let allowed = match gateway {
-                None => eligible(p),
-                Some(i) => {
+            let allowed = match slot {
+                Slot::Session => eligible(p),
+                Slot::Tools => true,
+                Slot::Gateway(i) => {
                     matches!(&p.gateways[i],Gateway::Manual(h) if h.auth == SshAuth::Password)
                 }
             };
             let account = std::str::from_utf8(read_field(&mut data, 256)?).map_err(|_| INVALID)?;
-            if !allowed || !valid_login(gateway.is_none().then_some(p), account, bytes) {
+            if !allowed || !valid_login((slot == Slot::Session).then_some(p), account, bytes) {
                 return Err(INVALID.into());
             }
             entries.push(Entry {
                 profile,
-                gateway,
+                slot,
                 account: account.to_owned(),
                 password: Secret::new(bytes.to_vec()).map_err(|_| INVALID)?,
             });
@@ -317,13 +333,19 @@ fn restore_with(
     for entry in &passwords.0 {
         let p = added.get_mut(entry.profile).ok_or(INVALID)?;
         let identity = StorageIdentity::fresh()?;
-        let target = match entry.gateway {
-            None if eligible(p) => {
+        let target = match entry.slot {
+            Slot::Session if eligible(p) => {
                 let target = Target::for_profile(p, &identity)?;
                 p.credential_id = identity.as_local_metadata().to_owned();
                 target
             }
-            Some(index) => {
+            Slot::Tools => {
+                let owner = tools_credential_owner(p).ok_or(INVALID)?;
+                let target = Target::for_profile(&owner, &identity)?;
+                p.rdp.tools_credential_id = identity.as_local_metadata().to_owned();
+                target
+            }
+            Slot::Gateway(index) => {
                 let Some(Gateway::Manual(hop)) = p.gateways.get(index) else {
                     return Err(INVALID.into());
                 };
@@ -517,8 +539,8 @@ mod tests {
         let (data, _) = encode(&prefs, login).unwrap();
         let (profiles, passwords) = decode(&data).unwrap();
         assert!(matches!(profiles[1].gateways[0], Gateway::Manual(_)));
-        assert_eq!(passwords.0[2].gateway, Some(0));
-        assert_eq!(passwords.0[3].gateway, Some(1));
+        assert_eq!(passwords.0[2].slot, Slot::Gateway(0));
+        assert_eq!(passwords.0[3].slot, Slot::Gateway(1));
         assert_eq!(passwords.0[3].account, "second");
         let writes = Cell::new(0);
         let saved = restore_with(
@@ -557,6 +579,44 @@ mod tests {
         let standard = session_transfer::export(&saved).unwrap();
         assert!(!String::from_utf8_lossy(&standard).contains("credential_id"));
         assert!(!String::from_utf8_lossy(&standard).contains("synthetic-"));
+    }
+    #[test]
+    fn a_separate_tools_login_moves_with_the_backup_and_others_keep_the_old_layout() {
+        let mut prefs = fixture();
+        let (before, count) = encode(&prefs, login).unwrap();
+        let rdp = &mut prefs.profiles[1];
+        rdp.rdp.tools_username = "tools-admin".into();
+        rdp.rdp.tools_credential_id = StorageIdentity::fresh().unwrap().as_local_metadata().into();
+        let (data, with_tools) = encode(&prefs, login).unwrap();
+        assert_eq!(with_tools, count + 1);
+        let (profiles, passwords) = decode(&data).unwrap();
+        assert!(profiles[1].rdp.tools_credential_id.is_empty());
+        let entry = &passwords.0[4];
+        assert_eq!((entry.profile, entry.slot), (1, Slot::Tools));
+        assert_eq!(entry.account, "tools-admin");
+        assert_eq!(passwords.0[5].slot, Slot::Session);
+        let accounts = std::cell::RefCell::new(Vec::new());
+        let saved = restore_with(
+            &Preferences::fresh(),
+            &profiles,
+            &passwords,
+            |_, account, _| {
+                accounts.borrow_mut().push(account.to_owned());
+                Ok(())
+            },
+            |_| panic!(),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(accounts.borrow()[4], "tools-admin");
+        let restored = &saved.profiles[1];
+        assert!(!restored.rdp.tools_credential_id.is_empty());
+        assert_ne!(restored.rdp.tools_credential_id, restored.credential_id);
+        assert_ne!(
+            restored.rdp.tools_credential_id,
+            prefs.profiles[1].rdp.tools_credential_id
+        );
+        assert_eq!(decode(&before).unwrap().1.len(), count);
     }
     #[test]
     fn partial_writes_and_failed_settings_save_rollback_new_entries() {
@@ -630,7 +690,7 @@ mod tests {
         assert_eq!(restored.len(), count);
         for (original, copy) in passwords.0.iter().zip(restored.0) {
             assert_eq!(original.profile, copy.profile);
-            assert_eq!(original.gateway, copy.gateway);
+            assert_eq!(original.slot, copy.slot);
             assert_eq!(original.account, copy.account);
             assert!(
                 original.password.expose_for_authentication()

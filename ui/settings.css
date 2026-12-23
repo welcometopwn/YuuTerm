@@ -812,6 +812,9 @@ dialog.session-editor #session-panel-connection:has(.remote-desktop) {
 .rdp-shortcuts {
   margin: 0.6rem 0;
 }
+.rdp-drives {
+  margin: 0.6rem 0;
+}
 .session-editor .rdp-shortcuts label {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

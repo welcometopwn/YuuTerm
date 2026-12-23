@@ -243,9 +243,10 @@ export function SessionTransfer({
               ) : (
                 !settingsOnly && (
                   <p>
-                    Imported sessions have automatic logging turned off. Local
-                    key/config paths may need updating on this computer. Host
-                    keys must be verified when connecting.
+                    Imported sessions have automatic logging, shared drives and
+                    automatic remote tools turned off. Local key/config paths
+                    may need updating on this computer. Host keys must be
+                    verified when connecting.
                   </p>
                 )
               )}
