@@ -7990,7 +7990,7 @@ name = "yuuterm-ssh"
 version = "0.5.4"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "des",
  "flate2",
  "httparse",
