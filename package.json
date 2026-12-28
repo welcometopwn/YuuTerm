@@ -15,7 +15,7 @@
     "desktop:build": "tauri build --config crates/yuuterm-desktop/tauri.conf.json --no-bundle"
   },
   "dependencies": {
-    "@fontsource/fira-code": "5.3.0",
+    "@fontsource/fira-code": "5.3.1",
     "@fontsource/ibm-plex-mono": "5.3.2",
     "@fontsource/iosevka": "5.3.0",
     "@fontsource/roboto-mono": "5.3.0",
