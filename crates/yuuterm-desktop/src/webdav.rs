@@ -224,11 +224,18 @@ pub(crate) mod tests {
     type Files = Arc<Mutex<Option<BTreeMap<String, Vec<u8>>>>>;
     pub(crate) struct Server {
         pub url: String,
+        pub password: String,
         pub files: Files,
         pub requests: Arc<Mutex<Vec<String>>>,
     }
 
+    fn password() -> String {
+        format!("{:032x}", getrandom::u64().unwrap())
+    }
+
     pub(crate) fn serve() -> Server {
+        let password = password();
+        let expected = format!("Basic {}", STANDARD.encode(format!("demo:{password}")));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/dav/space$1%21a", listener.local_addr().unwrap());
         let files: Files = Default::default();
@@ -262,9 +269,9 @@ pub(crate) mod tests {
                 let mut line = head[0].split(' ');
                 let (method, path) = (line.next().unwrap(), line.next().unwrap());
                 let mut files = store.lock().unwrap();
-                let expected = format!("Basic {}", STANDARD.encode("demo:app password"));
                 let base = "/dav/space$1%21a/YuuTerm/";
-                let (status, extra, answer) = if header("authorization") != Some(expected) {
+                let (status, extra, answer) = if header("authorization").as_ref() != Some(&expected)
+                {
                     ("401 Unauthorized", "", Vec::new())
                 } else if path.starts_with("/moved/") {
                     ("302 Found", "Location: /stolen\r\n", Vec::new())
@@ -313,6 +320,7 @@ pub(crate) mod tests {
         });
         Server {
             url,
+            password,
             files,
             requests,
         }
@@ -326,7 +334,7 @@ pub(crate) mod tests {
     #[test]
     fn a_folder_is_created_written_listed_and_read() {
         let server = serve();
-        let client = client(&server.url, "app password");
+        let client = client(&server.url, &server.password);
         assert!(client.list().unwrap().is_none());
         client.create().unwrap();
         client.create().unwrap();
@@ -344,10 +352,10 @@ pub(crate) mod tests {
     #[test]
     fn a_wrong_password_and_redirects_stop_the_request() {
         let server = serve();
-        let refused = client(&server.url, "wrong").list().unwrap_err();
+        let refused = client(&server.url, &password()).list().unwrap_err();
         assert!(refused.contains("refused the sign-in"));
         let origin = server.url.split("/dav").next().unwrap();
-        let moved = client(&format!("{origin}/moved"), "app password")
+        let moved = client(&format!("{origin}/moved"), &server.password)
             .list()
             .unwrap_err();
         assert!(moved.contains("redirects"));

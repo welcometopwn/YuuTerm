@@ -710,7 +710,7 @@ mod tests {
     #[test]
     fn two_pcs_exchange_sessions_through_webdav() {
         let server = webdav::tests::serve();
-        let store = Store::Webdav(webdav::tests::client(&server.url, "app password"));
+        let store = Store::Webdav(webdav::tests::client(&server.url, &server.password));
         let pass = secret("fictional sync phrase");
         assert!(store.list().is_err());
         let Store::Webdav(client) = &store else {
