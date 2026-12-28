@@ -107,7 +107,22 @@ export async function checkDialogLayout(
       )
     );
   }, "The expanded gallery shows a terminal card for every theme above the footer");
-  if (keepOpen === "settings") await still("theme-gallery");
+  if (keepOpen === "settings") {
+    await still("theme-gallery");
+    for (const [tab, label, name] of [
+      ["files", "Editor for remote files", "remote-file-settings"],
+      ["notifications", "Errors duration", "message-settings"],
+    ]) {
+      document.getElementById(`settings-tab-${tab}`)!.click();
+      await pause();
+      document
+        .querySelector(`[aria-label="${label}"]`)!
+        .scrollIntoView({ block: "center" });
+      await still(name);
+    }
+    document.getElementById("settings-tab-appearance")!.click();
+    await pause();
+  }
   const gallery = cards();
   const bounds = box(gallery.at(-1));
   const longest = gallery.find(
@@ -224,6 +239,7 @@ export async function checkDialogLayout(
   );
   for (const name of [
     "general",
+    "files",
     "notifications",
     "highlighting",
     "statistics",

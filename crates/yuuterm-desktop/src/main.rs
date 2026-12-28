@@ -27,6 +27,7 @@ use rdp_commands::ConnectAdmission;
 use session_commands::{meta, send_input, take_output};
 mod file_ui;
 mod highlight_import;
+mod http;
 mod installer_update;
 mod ipc_origin;
 mod log_rotation;
@@ -46,12 +47,14 @@ mod rdp_probe;
 mod rdp_relay;
 mod session_actions;
 mod session_backup;
+mod session_sync;
 mod session_transfer;
 mod single_instance;
 mod telnet_external_capture;
 mod update_check;
 mod vnc;
 mod vnc_real_capture;
+mod webdav;
 mod window_state;
 mod windows_openssh_capture;
 mod workspaces;
@@ -108,6 +111,7 @@ struct Backend {
     edit_polling: tokio::sync::Mutex<()>,
     next_edit: std::sync::atomic::AtomicU64,
     pending_import: Mutex<Option<session_transfer::Draft>>,
+    pending_sync: Mutex<Option<session_sync::Draft>>,
     log_close_waiting: std::sync::atomic::AtomicBool,
     next_popout: std::sync::atomic::AtomicU64,
     /// Set once the application runs; used to notify the main window.
@@ -208,6 +212,7 @@ struct Bootstrap {
     can_save: bool,
     notice: String,
     fixture: bool,
+    first_run_version: Option<&'static str>,
     rdp_probe: bool,
     rdp_live: bool,
 }
@@ -329,6 +334,10 @@ fn bootstrap(window: WebviewWindow, state: State<Backend>) -> Result<Bootstrap, 
         can_save: c.can_save,
         notice: c.notice.clone(),
         fixture: c.fixture,
+        first_run_version: config::path()
+            .and_then(|p| p.try_exists())
+            .is_ok_and(|exists| !exists)
+            .then_some(env!("CARGO_PKG_VERSION")),
         rdp_probe: rdp_probe_enabled(),
         rdp_live: rdp_live_enabled(),
     })
@@ -535,6 +544,7 @@ fn backend() -> Result<Backend, Box<dyn std::error::Error>> {
         edit_polling: tokio::sync::Mutex::new(()),
         next_edit: std::sync::atomic::AtomicU64::new(1),
         pending_import: Mutex::new(None),
+        pending_sync: Mutex::new(None),
         log_close_waiting: std::sync::atomic::AtomicBool::new(false),
         next_popout: std::sync::atomic::AtomicU64::new(1),
         app: std::sync::OnceLock::new(),
@@ -749,6 +759,12 @@ fn main() {
             highlight_import::highlight_import_preview,
             session_transfer::profiles_import_cancel,
             session_transfer::profiles_import_apply,
+            session_sync::sync_status,
+            session_sync::sync_setup,
+            session_sync::sync_sign_in,
+            session_sync::sync_preview,
+            session_sync::sync_apply,
+            session_sync::sync_disconnect,
             serial_ports,
             x11_desktop::x11_probe,
             rdp_commands::rdp_probe_surface,

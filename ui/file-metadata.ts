@@ -13,6 +13,7 @@ export function fileKilobytes(size: number | null): string {
   return size === null
     ? "—"
     : (size / 1000).toLocaleString(undefined, {
+        minimumFractionDigits: 2,
         maximumFractionDigits: 2,
       });
 }

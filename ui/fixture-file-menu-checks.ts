@@ -64,6 +64,16 @@ export async function checkFileMenus(
       ),
     "New file is created through real SFTP and appears in the refreshed browser",
   );
+  await until(
+    () =>
+      document.querySelector(".app-notice.success span")?.textContent ===
+      "File created",
+    "Creating a file shows a success message",
+  );
+  await until(
+    () => !document.querySelector(".app-notice"),
+    "The success message disappears by itself",
+  );
   let denied = false;
   try {
     await invoke("file_action", {

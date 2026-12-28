@@ -68,7 +68,7 @@ pub async fn profiles_export(
     .map_err(|_| "Export worker stopped")?
 }
 
-fn write_export(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_export(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or("Choose an absolute export filename")?;
     let mut temp =
         tempfile::NamedTempFile::new_in(parent).map_err(|_| "Cannot create export file")?;
@@ -204,64 +204,95 @@ pub fn capture_backup_import(window: WebviewWindow, state: State<Backend>) -> Re
 }
 
 // Bound native prompts and memory-hard KDF work to one backup at a time.
-static BACKUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static BACKUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(crate) struct Prompts {
+    label: &'static str,
+    open: (&'static str, &'static str),
+    create: (&'static str, &'static str),
+    confirm: (&'static str, &'static str),
+}
+const BACKUP_PROMPTS: Prompts = Prompts {
+    label: "YuuTerm backup",
+    open: (
+        "Open YuuTerm backup",
+        "Enter the backup passphrase in the password field. The user name is ignored.",
+    ),
+    create: (
+        "Export sessions and saved passwords",
+        "Choose a new backup passphrase of at least 12 characters. Do not enter your Windows password.",
+    ),
+    confirm: (
+        "Confirm YuuTerm backup",
+        "Repeat the passphrase to authorize exporting saved passwords.",
+    ),
+};
+pub(crate) const SYNC_PROMPTS: Prompts = Prompts {
+    label: "YuuTerm sync",
+    open: (
+        "Join YuuTerm sync",
+        "Enter the sync passphrase from your other PC in the password field. The user name is ignored.",
+    ),
+    create: (
+        "Set up YuuTerm sync",
+        "Choose a new sync passphrase of at least 12 characters. Do not enter your Windows password.",
+    ),
+    confirm: (
+        "Confirm YuuTerm sync",
+        "Repeat the passphrase. You need it on every PC you sync.",
+    ),
+};
 
 fn request_passphrase(
+    prompts: &Prompts,
     creating: bool,
     mut prompt: impl FnMut(&str, &str) -> Result<Option<credentials::Secret>, String>,
 ) -> Result<Option<credentials::Secret>, String> {
     if !creating {
-        return prompt(
-            "Open YuuTerm backup",
-            "Enter the backup passphrase in the password field. The user name is ignored.",
-        );
+        return prompt(prompts.open.0, prompts.open.1);
     }
-    let Some(first) = prompt(
-        "Export sessions and saved passwords",
-        "Choose a new backup passphrase of at least 12 characters. Do not enter your Windows password.",
-    )?
-    else {
+    let Some(first) = prompt(prompts.create.0, prompts.create.1)? else {
         return Ok(None);
     };
     let value = first.expose_for_authentication();
     if value.trim().chars().count() < 12 {
-        return Err("Use a backup passphrase of at least 12 characters".into());
+        return Err("Use a passphrase of at least 12 characters".into());
     }
-    let Some(second) = prompt(
-        "Confirm YuuTerm backup",
-        "Repeat the passphrase to authorize exporting saved passwords.",
-    )?
-    else {
+    let Some(second) = prompt(prompts.confirm.0, prompts.confirm.1)? else {
         return Ok(None);
     };
     if value != second.expose_for_authentication() {
-        return Err("Backup passphrases do not match".into());
+        return Err("The passphrases do not match".into());
     }
     Ok(Some(first))
 }
 
-async fn passphrase(
+pub(crate) async fn passphrase(
     window: &WebviewWindow,
+    prompts: &'static Prompts,
     creating: bool,
 ) -> Result<Option<credentials::Secret>, String> {
-    let parent = window.hwnd().map_err(|_| "Cannot open backup prompt")?.0 as usize;
+    let parent = window
+        .hwnd()
+        .map_err(|_| "Cannot open passphrase prompt")?
+        .0 as usize;
     let (send, receive) = tokio::sync::oneshot::channel();
     window
         .run_on_main_thread(move || {
-            let result = request_passphrase(creating, |caption, message| {
+            let result = request_passphrase(prompts, creating, |caption, message| {
                 credentials::prompt_once(
                     windows::Win32::Foundation::HWND(parent as *mut _),
                     caption,
                     message,
-                    "YuuTerm backup",
+                    prompts.label,
                     false,
                 )
                 .map(|result| result.map(|p| p.secret))
             });
             let _ = send.send(result);
         })
-        .map_err(|_| "Cannot open backup prompt")?;
-    receive.await.map_err(|_| "Backup prompt closed")?
+        .map_err(|_| "Cannot open passphrase prompt")?;
+    receive.await.map_err(|_| "Passphrase prompt closed")?
 }
 
 #[derive(Serialize)]
@@ -295,7 +326,7 @@ pub async fn profiles_backup_export(
     else {
         return Ok(None);
     };
-    let Some(secret) = passphrase(&window, true).await? else {
+    let Some(secret) = passphrase(&window, &BACKUP_PROMPTS, true).await? else {
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
@@ -322,7 +353,7 @@ async fn backup_import(
         }
     }
     session_backup::check_file(&bytes)?;
-    let Some(secret) = passphrase(window, false).await? else {
+    let Some(secret) = passphrase(window, &BACKUP_PROMPTS, false).await? else {
         return Ok(None);
     };
     let contents =
@@ -502,7 +533,7 @@ mod tests {
     fn backup_passphrase_requires_explicit_confirmation_and_allows_cancellation() {
         let prompt = |creating, responses: &[&str]| {
             let mut answers = responses.iter();
-            request_passphrase(creating, |_, _| {
+            request_passphrase(&BACKUP_PROMPTS, creating, |_, _| {
                 answers
                     .next()
                     .map(|value| credentials::Secret::new(value.as_bytes().to_vec()))

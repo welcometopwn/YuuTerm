@@ -4,7 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { X } from "lucide-react";
 import { SettingsSidebar, sectionTitle } from "./SettingsSidebar";
-import { Toggle, ThemePicker, FontSize } from "./SettingsControls";
+import {
+  FontSize,
+  NoticeDuration,
+  ThemePicker,
+  Toggle,
+} from "./SettingsControls";
 import { Modal, dismissOnEscape } from "./Modal";
 import { compileRegex } from "./highlight-policy";
 import { terminalFontChoices } from "./terminal-font";
@@ -13,6 +18,7 @@ import type { UpdateStatus } from "./update-notice";
 import {
   behaviorOf,
   type Behavior,
+  type FileEditor,
   type CursorStyle,
   type Preferences,
 } from "./types";
@@ -332,19 +338,6 @@ export function Appearance({
           </label>
           <h3>Connections</h3>
           <Toggle
-            label="Show files after SSH login"
-            name="Show remote files when an SSH session connects"
-            value={behavior.files_on_connect}
-            onChange={(files_on_connect) => setBehavior({ files_on_connect })}
-          />
-          <Toggle
-            label="Connect SFTP on demand"
-            name="Connect SFTP only when Files is opened"
-            hint="Wait until you open Files to start the SFTP connection."
-            value={behavior.sftp_on_demand}
-            onChange={(sftp_on_demand) => setBehavior({ sftp_on_demand })}
-          />
-          <Toggle
             label="Reconnect dropped SSH sessions"
             name="Reconnect automatically when a connection is lost"
             hint="Retry up to five times after 2–60 seconds. Commands are never replayed."
@@ -411,10 +404,87 @@ export function Appearance({
         </div>
         <div
           role="tabpanel"
+          id="settings-panel-files"
+          aria-labelledby="settings-tab-files"
+          hidden={tab !== "files"}
+        >
+          <h3>File browser</h3>
+          <Toggle
+            label="Show files after SSH login"
+            name="Show remote files when an SSH session connects"
+            value={behavior.files_on_connect}
+            onChange={(files_on_connect) => setBehavior({ files_on_connect })}
+          />
+          <Toggle
+            label="Connect SFTP on demand"
+            name="Connect SFTP only when Files is opened"
+            hint="Wait until you open Files to start the SFTP connection."
+            value={behavior.sftp_on_demand}
+            onChange={(sftp_on_demand) => setBehavior({ sftp_on_demand })}
+          />
+          <h3>Opened files</h3>
+          <label
+            className="preference-row"
+            data-setting="Open files with"
+            data-keywords="editor vs code vscodium cursor notepad++ sublime"
+          >
+            <span>
+              Open files with
+              <small>
+                After you save, YuuTerm offers the upload with any editor.
+              </small>
+            </span>
+            <select
+              aria-label="Editor for remote files"
+              value={behavior.file_editor}
+              onChange={(e) =>
+                setBehavior({ file_editor: e.target.value as FileEditor })
+              }
+            >
+              <option value="VsCode">VS Code</option>
+              <option value="VsCodium">VSCodium</option>
+              <option value="Cursor">Cursor</option>
+              <option value="NotepadPlusPlus">Notepad++</option>
+              <option value="SublimeText">Sublime Text</option>
+              <option value="Notepad">Windows Notepad</option>
+              <option value="Ask">Ask every time</option>
+            </select>
+          </label>
+          <Toggle
+            label="Refresh open files automatically"
+            name="Reload open files when they change on the server"
+            hint="Loads server changes without asking. Files you changed locally still ask first."
+            value={behavior.refresh_open_files}
+            onChange={(refresh_open_files) =>
+              setBehavior({ refresh_open_files })
+            }
+          />
+        </div>
+        <div
+          role="tabpanel"
           id="settings-panel-notifications"
           aria-labelledby="settings-tab-notifications"
           hidden={tab !== "notifications"}
         >
+          <h3>Messages</h3>
+          <NoticeDuration
+            label="Success messages"
+            hint="Green, such as File created."
+            value={behavior.success_secs}
+            onChange={(success_secs) => setBehavior({ success_secs })}
+          />
+          <NoticeDuration
+            label="Information"
+            hint="Orange, such as a reconnect in progress."
+            value={behavior.info_secs}
+            onChange={(info_secs) => setBehavior({ info_secs })}
+          />
+          <NoticeDuration
+            label="Errors"
+            hint="Red. Hidden errors are not shown anywhere else."
+            value={behavior.error_secs}
+            onChange={(error_secs) => setBehavior({ error_secs })}
+          />
           <h3>Background tabs</h3>
           <label
             className="preference-row"

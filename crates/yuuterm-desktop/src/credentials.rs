@@ -116,6 +116,16 @@ impl Target {
         let identity = StorageIdentity::from_local_metadata(&profile.credential_id)?;
         Self::for_profile(profile, &identity).map(Some)
     }
+    pub fn for_sync(identity: &StorageIdentity) -> Self {
+        Self(format!("YuuTerm/sync/v1/{}", identity.0))
+    }
+    pub fn for_webdav(identity: &StorageIdentity, address: &str) -> Self {
+        let digest = Sha256::digest(format!("{}/{address}", identity.0));
+        Self(format!(
+            "YuuTerm/sync-webdav/v1/{}",
+            yuuterm_ssh::hex::lower(digest)
+        ))
+    }
     fn wide(&self) -> Vec<u16> {
         self.0.encode_utf16().chain(Some(0)).collect()
     }

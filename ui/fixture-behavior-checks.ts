@@ -18,7 +18,7 @@ export async function checkBehavior(until: Until, checks: string[]) {
     ).find((b) => b.textContent?.trim() === text)!;
   const general = (label: string) =>
     document.querySelector<HTMLInputElement>(
-      `#settings-panel-general input[aria-label="${label}"]`,
+      `:is(#settings-panel-general, #settings-panel-files) input[aria-label="${label}"]`,
     )!;
   const openGeneral = async () => {
     document

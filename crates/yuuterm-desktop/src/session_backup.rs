@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 // The fixed format determines the KDF cost. Untrusted files cannot increase it.
 const LEGACY: &[u8; 8] = b"YUUTERM\x01";
 const MAGIC: &[u8; 8] = b"YUUTERM\x02";
+const SYNC: &[u8; 8] = b"YUUSYNC\x01";
 const HEADER: usize = MAGIC.len() + 16 + 12;
 const TAG: usize = 16;
 pub const MAX_FILE: usize = 20 * 1024 * 1024;
@@ -63,21 +64,35 @@ pub fn check_file(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+pub fn seal_sync(data: Vec<u8>, passphrase: &Secret) -> Result<Vec<u8>, String> {
+    seal_version(Zeroizing::new(data), passphrase, SYNC)
+}
+pub fn open_sync(bytes: &[u8], passphrase: &Secret) -> Result<Zeroizing<Vec<u8>>, String> {
+    if !(HEADER + TAG..=MAX_FILE).contains(&bytes.len()) || !bytes.starts_with(SYNC) {
+        return Err("Not a supported YuuTerm sync file".into());
+    }
+    unseal(bytes, passphrase)
+}
+
 pub struct Contents {
     pub profiles: Vec<Profile>,
     pub passwords: Passwords,
     pub settings: Option<Preferences>,
 }
 
-pub fn open(bytes: &[u8], passphrase: &Secret) -> Result<Contents, String> {
-    check_file(bytes)?;
+fn unseal(bytes: &[u8], passphrase: &Secret) -> Result<Zeroizing<Vec<u8>>, String> {
     let (header, payload) = bytes.split_at(HEADER);
     let nonce: &[u8; 12] = header[24..].try_into().unwrap();
     let mut data = Zeroizing::new(payload.to_vec());
     cipher(passphrase, &header[8..24])?
         .decrypt_in_place(nonce.into(), header, &mut *data)
         .map_err(|_| AUTH_FAILED)?;
-    decode_version(&data, header.starts_with(MAGIC))
+    Ok(data)
+}
+
+pub fn open(bytes: &[u8], passphrase: &Secret) -> Result<Contents, String> {
+    check_file(bytes)?;
+    decode_version(&unseal(bytes, passphrase)?, bytes.starts_with(MAGIC))
 }
 
 // Fixed order: one slot per session followed by its gateway slots. The normal

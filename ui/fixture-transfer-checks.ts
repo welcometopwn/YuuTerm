@@ -1,43 +1,53 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Bootstrap, Profile } from "./types";
 import { sshAuthLabel } from "./SessionTransfer";
+type Until = (
+  f: () => boolean | Promise<boolean>,
+  name: string,
+) => Promise<void>;
+const button = (text: string) =>
+  Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+    (b) => b.textContent?.trim() === text,
+  )!;
+const menuWith = (until: Until) => async (text: string) => {
+  document
+    .querySelector<HTMLButtonElement>(
+      '[aria-label="Session import, export and sync"]',
+    )!
+    .click();
+  await until(() => !!button(text), `Session menu offers ${text}`);
+  const entries = Array.from(
+    document.querySelectorAll('[role="menu"] [role="menuitem"]'),
+    (b) => b.textContent?.trim(),
+  );
+  if (
+    entries.length !== 3 ||
+    !entries.includes("Import") ||
+    !entries.includes("Export") ||
+    !entries.includes("Sync")
+  )
+    throw Error(
+      "Session transfer menu must contain exactly Import, Export and Sync",
+    );
+  button(text).click();
+};
+
 export async function checkTransfer(
   ids: number[],
   until: (f: () => boolean | Promise<boolean>, name: string) => Promise<void>,
   checks: string[],
 ) {
-  const button = (text: string) =>
-    Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-      (b) => b.textContent?.trim() === text,
-    )!;
-  const menu = async (text: string) => {
-    document
-      .querySelector<HTMLButtonElement>(
-        '[aria-label="Session import and export"]',
-      )!
-      .click();
-    await until(() => !!button(text), `Session menu offers ${text}`);
-    const entries = Array.from(
-      document.querySelectorAll('[role="menu"] [role="menuitem"]'),
-      (b) => b.textContent?.trim(),
-    );
-    if (
-      entries.length !== 2 ||
-      !entries.includes("Import…") ||
-      !entries.includes("Export…")
-    )
-      throw Error(
-        "Session transfer menu must contain exactly Import and Export",
-      );
-    button(text).click();
-  };
+  const menu = menuWith(until);
   button("Sessions").click();
   await until(
-    () => !!document.querySelector('[aria-label="Session import and export"]'),
+    () =>
+      !!document.querySelector(
+        '[aria-label="Session import, export and sync"]',
+      ),
     "Session transfer menu appears in the sidebar",
   );
   const before = (await invoke<Bootstrap>("bootstrap")).prefs;
-  await menu("Export…");
+  await menu("Export");
   await until(
     () =>
       !!document.querySelector('dialog[aria-label="Export"]') &&
@@ -72,7 +82,7 @@ export async function checkTransfer(
   )
     throw new Error("Export cancel changed preferences");
   checks.push("Export cancel preserves all saved preferences");
-  await menu("Export…");
+  await menu("Export");
   await until(
     () => !!button("Choose file and passphrase"),
     "Encrypted backup export opens a review before any file or password prompt",
@@ -113,7 +123,7 @@ export async function checkTransfer(
     throw new Error("Import preview mislabels SSH authentication");
   checks.push("Import preview labels SSH password authentication as Password");
   await invoke("capture_backup_import");
-  await menu("Import…");
+  await menu("Import");
   await until(
     () => !!document.querySelector('dialog[aria-label="Import backup"]'),
     "The single import entry recognizes the synthetic backup",
@@ -159,7 +169,7 @@ export async function checkTransfer(
   checks.push(
     "Cancelling a confirmed backup preview preserves all original sessions",
   );
-  await menu("Export…");
+  await menu("Export");
   await until(() => !!button("Sessions only"), "Export offers sessions only");
   button("Sessions only").click();
   await until(() => !!button("Export file"), "Export confirmation is explicit");
@@ -175,7 +185,7 @@ export async function checkTransfer(
   const external = ["Royal TS", "mRemoteNG"].includes(probe.format);
   const additions = moba ? 5 : external ? 4 : 0;
   await invoke("profiles_import_cancel", { token: probe.token });
-  await menu("Import…");
+  await menu("Import");
   await until(
     () =>
       document.querySelectorAll(".session-import-list details").length ===
@@ -237,7 +247,7 @@ export async function checkTransfer(
   )
     throw new Error("Import preview changed preferences");
   checks.push("Import review and close leave existing preferences unchanged");
-  await menu("Import…");
+  await menu("Import");
   await until(
     () => !!document.querySelector('dialog[aria-label="Import sessions"]'),
     "Import review can be reopened",
@@ -323,7 +333,7 @@ export async function checkTransfer(
   )
     throw new Error("Cancelled preview was applied");
   checks.push("Cancelled review cannot be replayed and changes no bookmarks");
-  await menu("Import…");
+  await menu("Import");
   await until(
     () =>
       document.querySelectorAll(".session-import-list details").length === 0 &&
@@ -340,4 +350,93 @@ export async function checkTransfer(
   checks.push(
     "Duplicate-only review disables Import and preserves existing bookmarks",
   );
+}
+
+export async function checkSync(ids: number[], until: Until) {
+  const menu = menuWith(until);
+  if (document.querySelector("dialog[open]")) button("Cancel").click();
+  await until(
+    () => !document.querySelector("dialog[open]"),
+    "Import review closes before sync",
+  );
+  const pending = await invoke<Bootstrap>("bootstrap");
+  await menu("Sync");
+  await until(
+    () => !!button("Choose folder and passphrase"),
+    "Sync explains the shared folder before setup",
+  );
+  await invoke("capture_still", { name: "sync-setup" });
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  button("WebDAV server").click();
+  await until(
+    () =>
+      !!document.querySelector('dialog input[type="url"]') &&
+      button("Sign in and set passphrase")?.disabled === true &&
+      !document.querySelector('dialog input[type="password"]'),
+    "WebDAV setup needs an address and collects no password in the page",
+  );
+  await invoke("capture_still", { name: "sync-webdav" });
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  button("Shared folder").click();
+  await until(
+    () => !!button("Choose folder and passphrase"),
+    "Setup returns to the shared folder",
+  );
+  button("Choose folder and passphrase").click();
+  await until(
+    () =>
+      document
+        .querySelector('[aria-label="To this PC"]')
+        ?.textContent?.includes("Example NAS") === true &&
+      !!document.querySelector('[aria-label="To the other PCs"]'),
+    "Sync previews both directions from an encrypted file",
+  );
+  if (
+    (await invoke<Bootstrap>("bootstrap")).prefs.profiles.length !==
+    pending.prefs.profiles.length
+  )
+    throw new Error("Sync preview changed sessions");
+  await invoke("capture_still", { name: "sync-preview" });
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  button("Apply and sync").click();
+  await until(
+    () =>
+      document
+        .querySelector('dialog [role="status"]')
+        ?.textContent?.includes("Sync finished") === true,
+    "Sync applies the preview and publishes this PC",
+  );
+  const synced = (await invoke<Bootstrap>("bootstrap")).prefs.profiles;
+  if (
+    synced.length !== pending.prefs.profiles.length + 1 ||
+    !synced.some((p) => p.name === "Example NAS")
+  )
+    throw new Error("Sync did not add the remote session once");
+  button("Sync now").click();
+  await until(
+    () =>
+      document
+        .querySelector('dialog [role="status"]')
+        ?.textContent?.includes("up to date") === true,
+    "A second sync finds nothing to change",
+  );
+  button("Stop syncing").click();
+  await until(
+    () =>
+      document
+        .querySelector("dialog[open]")
+        ?.textContent?.includes("Stop syncing on this PC?") === true,
+    "Stopping asks first",
+  );
+  button("Stop syncing").click();
+  await until(
+    () => !!button("Choose folder and passphrase"),
+    "Stopping returns to setup and keeps sessions",
+  );
+  if (
+    (await invoke<Bootstrap>("bootstrap")).prefs.profiles.length !==
+      synced.length ||
+    ids.some((id) => !document.querySelector(`[data-live-id="${id}"]`))
+  )
+    throw new Error("Stopping sync changed sessions");
 }

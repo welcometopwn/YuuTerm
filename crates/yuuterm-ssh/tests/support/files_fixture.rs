@@ -223,9 +223,18 @@ impl russh_sftp::server::Handler for SftpFixture {
                 .mtime = Some(1700000999);
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         }
-        let files = self.files.lock().unwrap();
+        let mut files = self.files.lock().unwrap();
         let path = self.handles.get(&handle).ok_or(StatusCode::Failure)?;
-        let file = files.get(path).ok_or(StatusCode::NoSuchFile)?;
+        let file = files.get_mut(path).ok_or(StatusCode::NoSuchFile)?;
+        if path.ends_with("growing.log") {
+            file.data.extend_from_slice(b"later line\n");
+            file.attrs.size = Some(file.data.len() as u64);
+        } else if path.ends_with("shrinking.log") {
+            file.data.truncate(40_000);
+            file.attrs.size = Some(file.data.len() as u64);
+        } else if path.ends_with("short.log") {
+            file.data.truncate(40_000);
+        }
         let start = offset as usize;
         if start >= file.data.len() {
             return Err(StatusCode::Eof);
@@ -254,6 +263,14 @@ impl russh_sftp::server::Handler for SftpFixture {
         file.attrs.size = Some(file.data.len() as u64);
         file.attrs.mtime = file.attrs.mtime.map(|m| m + 1);
         Ok(ok(id))
+    }
+    async fn fstat(&mut self, id: u32, handle: String) -> Result<Attrs, StatusCode> {
+        let path = self
+            .handles
+            .get(&handle)
+            .cloned()
+            .ok_or(StatusCode::Failure)?;
+        self.lstat(id, path).await
     }
     async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, StatusCode> {
         let files = self.files.lock().unwrap();

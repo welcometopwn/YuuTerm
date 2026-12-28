@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { behaviorOf, type Bootstrap } from "./types";
 export async function checkFileWorkflow(
   ids: number[],
   until: (p: () => boolean | Promise<boolean>, label: string) => Promise<void>,
@@ -498,6 +499,52 @@ export async function checkFileWorkflow(
   if (document.querySelector("dialog[open]"))
     throw new Error("Reload triggered an upload feedback loop");
   checks.push("Downloaded server version does not upload itself again");
+  const { prefs } = await invoke<Bootstrap>("bootstrap");
+  const autoRefresh = (refresh_open_files: boolean) =>
+    invoke("save_appearance", {
+      mocha: prefs.mocha,
+      fontSize: prefs.font_size,
+      fontFamily: prefs.font_family,
+      highlighting: prefs.highlighting,
+      statistics: prefs.statistics,
+      behavior: { ...behaviorOf(prefs), refresh_open_files },
+    });
+  await autoRefresh(true);
+  await probe(edit.id, "remote-change", "refreshed by the global setting");
+  await until(
+    async () =>
+      (await probe(edit.id, "local-read")) ===
+      "refreshed by the global setting",
+    "The automatic refresh setting loads server changes for open files",
+  );
+  if (document.querySelector("dialog[open]"))
+    throw new Error("Automatic refresh opened a prompt");
+  await autoRefresh(false);
+  await probe(edit.id, "remote-change", "server version before live refresh");
+  await until(
+    () => !!document.querySelector('dialog[aria-label="Server file changed"]'),
+    "A changing server file offers live refresh",
+  );
+  await invoke("capture_still", { name: "live-refresh" });
+  await pause(1000);
+  button("Keep refreshing").click();
+  await until(
+    () => !document.querySelector("dialog[open]"),
+    "Keep refreshing loads the current server version",
+  );
+  const backupsBefore = await probe(edit.id, "backups");
+  for (const text of ["live refresh one", "live refresh number two"]) {
+    await probe(edit.id, "remote-change", text);
+    await until(
+      async () => (await probe(edit.id, "local-read")) === text,
+      `Live refresh loads "${text}" without a prompt`,
+    );
+    if (document.querySelector("dialog[open]"))
+      throw new Error("Live refresh opened a prompt");
+  }
+  if ((await probe(edit.id, "backups")) !== backupsBefore)
+    throw new Error("Live refresh created backups of unmodified copies");
+  checks.push("Live refresh keeps no backup of unmodified copies");
   await probe(edit.id, "save", "save after successful remote reload");
   await until(
     () =>

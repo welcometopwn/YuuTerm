@@ -58,6 +58,18 @@ pub enum TabFlash {
     Never,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileEditor {
+    #[default]
+    VsCode,
+    VsCodium,
+    Cursor,
+    NotepadPlusPlus,
+    SublimeText,
+    Notepad,
+    Ask,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Behavior {
@@ -75,6 +87,29 @@ pub struct Behavior {
     pub command_notice_secs: u16,
     pub keepalive_secs: u16,
     pub auto_reconnect: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub file_editor: FileEditor,
+    #[serde(skip_serializing_if = "is_default")]
+    pub refresh_open_files: bool,
+    #[serde(skip_serializing_if = "is_default_success")]
+    pub success_secs: Option<u16>,
+    #[serde(skip_serializing_if = "is_default_info")]
+    pub info_secs: Option<u16>,
+    #[serde(skip_serializing_if = "is_default_error")]
+    pub error_secs: Option<u16>,
+}
+
+const SUCCESS_SECS: Option<u16> = Some(5);
+const INFO_SECS: Option<u16> = Some(10);
+const ERROR_SECS: Option<u16> = Some(30);
+fn is_default_success(value: &Option<u16>) -> bool {
+    *value == SUCCESS_SECS
+}
+fn is_default_info(value: &Option<u16>) -> bool {
+    *value == INFO_SECS
+}
+fn is_default_error(value: &Option<u16>) -> bool {
+    *value == ERROR_SECS
 }
 
 impl Default for Behavior {
@@ -94,6 +129,11 @@ impl Default for Behavior {
             command_notice_secs: 30,
             keepalive_secs: 30,
             auto_reconnect: false,
+            file_editor: FileEditor::VsCode,
+            refresh_open_files: false,
+            success_secs: SUCCESS_SECS,
+            info_secs: INFO_SECS,
+            error_secs: ERROR_SECS,
         }
     }
 }
@@ -105,6 +145,12 @@ impl Behavior {
         }
         if self.keepalive_secs != 0 && !(5..=3600).contains(&self.keepalive_secs) {
             return Err("SSH keepalive must be off or 5–3600 seconds.".into());
+        }
+        if [self.success_secs, self.info_secs, self.error_secs]
+            .iter()
+            .any(|secs| secs.is_some_and(|secs| secs > 3600))
+        {
+            return Err("Messages can stay visible for at most 3600 seconds.".into());
         }
         Ok(())
     }
@@ -972,6 +1018,26 @@ mod tests {
         let saved = serde_json::to_string(&b).unwrap();
         assert_eq!(serde_json::from_str::<Behavior>(&saved).unwrap(), b);
         assert!(serde_json::from_str::<Behavior>(r#"{"tab_flash":"bad"}"#).is_err());
+    }
+
+    #[test]
+    fn message_and_editor_settings_are_written_only_when_changed() {
+        let mut b = Behavior {
+            copy_on_select: true,
+            ..Default::default()
+        };
+        let saved = serde_json::to_string(&b).unwrap();
+        assert!(!saved.contains("_editor") && !saved.contains("error_secs"));
+        assert!(!saved.contains("refresh_open_files"));
+        b.error_secs = None;
+        b.info_secs = Some(0);
+        b.file_editor = FileEditor::NotepadPlusPlus;
+        b.refresh_open_files = true;
+        let saved = serde_json::to_string(&b).unwrap();
+        assert_eq!(serde_json::from_str::<Behavior>(&saved).unwrap(), b);
+        assert!(b.validate().is_ok());
+        b.success_secs = Some(3601);
+        assert!(b.validate().is_err());
     }
 
     #[test]

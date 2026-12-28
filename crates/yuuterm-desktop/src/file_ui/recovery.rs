@@ -478,6 +478,7 @@ pub(crate) async fn edit_restore_decide(
         local: loaded.local.clone(),
         baseline: result.fingerprint.clone(),
         acknowledged: actual,
+        follow: false,
         stamp: observed,
         candidate: None,
         pending,

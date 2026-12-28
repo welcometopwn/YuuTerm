@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Bell,
   ChartNoAxesCombined,
+  Folder,
   Highlighter,
   Info,
   Palette,
@@ -20,6 +21,7 @@ import { SettingsTabs } from "./SettingsTabs";
 const icons = {
   appearance: Palette,
   general: SlidersHorizontal,
+  files: Folder,
   notifications: Bell,
   highlighting: Highlighter,
   statistics: ChartNoAxesCombined,

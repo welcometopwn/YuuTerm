@@ -109,7 +109,11 @@ import {
 } from "./types";
 
 import { UpdateNotice } from "./UpdateNotice";
-import { startupNotice, type UpdateStatus } from "./update-notice";
+import {
+  markFirstRun,
+  startupNotice,
+  type UpdateStatus,
+} from "./update-notice";
 import {
   parseDestination,
   explicitDestination,
@@ -244,21 +248,27 @@ function App() {
   const [noticeKind, setNoticeKind] = useState<"info" | "success" | "error">(
     "info",
   );
-  const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
-    undefined,
-  );
+  const [noticeRevision, setNoticeRevision] = useState(0);
+  const [noticeHeld, setNoticeHeld] = useState(false);
+  useEffect(() => {
+    if (!notice) setNoticeHeld(false);
+  }, [notice]);
   const setNotice = useCallback(
     (text: string, kind: "info" | "success" | "error" = "info") => {
-      clearTimeout(noticeTimer.current);
+      const secs = behaviorOf(prefsRef.current)[`${kind}_secs`];
+      if (text && secs === 0) return;
       setNoticeText(text);
       setNoticeKind(kind);
-      if (text && kind === "success") {
-        noticeTimer.current = setTimeout(() => setNoticeText(""), 5000);
-      }
+      setNoticeRevision((n) => n + 1);
     },
     [],
   );
-  useEffect(() => () => clearTimeout(noticeTimer.current), []);
+  const noticeSecs = behaviorOf(prefs)[`${noticeKind}_secs`];
+  useEffect(() => {
+    if (!notice || noticeHeld || noticeSecs === null) return;
+    const timer = setTimeout(() => setNoticeText(""), noticeSecs * 1000);
+    return () => clearTimeout(timer);
+  }, [notice, noticeRevision, noticeHeld, noticeSecs]);
   const [filter, setFilter] = useState(""),
     [side, setSide] = useState<"sessions" | "files">("sessions");
   const [tabOrder, setOpen] = useState<number[]>([]),
@@ -483,6 +493,7 @@ function App() {
         if (!b.can_save && !b.fixture) setNotice(b.notice);
         setFixture(b.fixture);
         setMeasureWebgl(!!b.measure_webgl);
+        if (!b.fixture) markFirstRun(b.first_run_version);
         if (!b.fixture && b.prefs.update_check !== false)
           void invoke<UpdateStatus>("check_for_update")
             .then((status) => setUpdate(startupNotice(status)))
@@ -2960,6 +2971,8 @@ function App() {
           // connected, notices sit in the tab row, which is never covered.
           className={`app-notice ${noticeKind} ${rdpConnected ? "above-rdp" : ""}`}
           role={noticeKind === "success" ? "status" : "alert"}
+          onMouseEnter={() => setNoticeHeld(true)}
+          onMouseLeave={() => setNoticeHeld(false)}
           style={rdpConnected ? undefined : { bottom: noticeBottom }}
         >
           <span>{notice}</span>

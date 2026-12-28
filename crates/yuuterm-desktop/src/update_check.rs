@@ -1,20 +1,10 @@
+use super::http::{self, Failure};
 use serde::Serialize;
-use std::ffi::c_void;
-use windows::{
-    Win32::Networking::WinHttp::{
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
-        WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
-        WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
-    },
-    core::{HSTRING, PCWSTR, w},
-};
 
 const HOST: &str = "api.github.com";
 // Not /releases/latest: it skips pre-releases, and every public release so far is one.
 const PATH: &str = "/repos/welcometopwn/yuuterm/releases?per_page=10";
 const MAX_BODY: usize = 512 * 1024;
-const TIMEOUT_MS: i32 = 10_000;
 
 #[derive(Serialize)]
 pub struct UpdateStatus {
@@ -24,15 +14,6 @@ pub struct UpdateStatus {
     installable: bool,
     notes: String,
     current_notes: String,
-}
-
-struct Handle(*mut c_void);
-impl Drop for Handle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            let _ = unsafe { WinHttpCloseHandle(self.0) };
-        }
-    }
 }
 
 fn version(text: &str) -> Option<[u64; 3]> {
@@ -101,92 +82,34 @@ pub(super) fn request(
     limit: usize,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, String> {
-    let started = std::time::Instant::now();
-    let fail = |step: &str| format!("Update check failed ({step})");
-    unsafe {
-        let session = Handle(WinHttpOpen(
-            w!("YuuTerm update check"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        ));
-        if session.0.is_null() {
-            return Err(fail("start"));
-        }
-        WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS)
-            .map_err(|_| fail("timeouts"))?;
-        let connection = Handle(WinHttpConnect(session.0, &HSTRING::from(host), 443, 0));
-        if connection.0.is_null() {
-            return Err(fail("connect"));
-        }
-        let request = Handle(WinHttpOpenRequest(
-            connection.0,
-            w!("GET"),
-            &HSTRING::from(path),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        ));
-        if request.0.is_null() {
-            return Err(fail("request"));
-        }
-        let headers: Vec<u16> = "Accept: application/vnd.github+json"
-            .encode_utf16()
-            .collect();
-        WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0)
-            .map_err(|_| "No connection to the update server")?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut())
-            .map_err(|_| "No answer from the update server")?;
-        let mut status = 0u32;
-        let mut size = size_of::<u32>() as u32;
-        WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some((&mut status as *mut u32).cast()),
-            &mut size,
-            std::ptr::null_mut(),
-        )
-        .map_err(|_| fail("status"))?;
-        match status {
-            200 => {}
-            404 => return Err("No public release exists yet".into()),
-            403 | 429 => return Err("The update server is rate limiting; try again later".into()),
-            other => return Err(format!("The update server answered {other}")),
-        }
-        let mut body = Vec::new();
-        loop {
-            if cancelled() {
-                return Err("Download cancelled".into());
-            }
-            if started.elapsed().as_secs() > 180 {
-                return Err("Update request timed out".into());
-            }
-            let mut available = 0u32;
-            WinHttpQueryDataAvailable(request.0, &mut available).map_err(|_| fail("read"))?;
-            if available == 0 {
-                return Ok(body);
-            }
-            if body.len() + available as usize > limit {
-                return Err("The update server answer is too large".into());
-            }
-            let start = body.len();
-            body.resize(start + available as usize, 0);
-            let mut read = 0u32;
-            WinHttpReadData(
-                request.0,
-                body[start..].as_mut_ptr().cast(),
-                available,
-                &mut read,
-            )
-            .map_err(|_| fail("read"))?;
-            if read == 0 {
-                return Err(fail("incomplete response"));
-            }
-            body.truncate(start + read as usize);
-        }
+    let response = http::send(
+        &http::Request {
+            agent: "YuuTerm update check",
+            method: "GET",
+            host,
+            port: 443,
+            secure: true,
+            path,
+            headers: "Accept: application/vnd.github+json",
+            body: &[],
+            limit,
+            follow: true,
+        },
+        cancelled,
+    )
+    .map_err(|e| match e {
+        Failure::Internal(step) => format!("Update check failed ({step})"),
+        Failure::Unreachable => "No connection to the update server".into(),
+        Failure::NoAnswer => "No answer from the update server".into(),
+        Failure::Cancelled => "Download cancelled".into(),
+        Failure::TimedOut => "Update request timed out".into(),
+        Failure::TooLarge => "The update server answer is too large".into(),
+    })?;
+    match response.status {
+        200 => Ok(response.body),
+        404 => Err("No public release exists yet".into()),
+        403 | 429 => Err("The update server is rate limiting; try again later".into()),
+        other => Err(format!("The update server answered {other}")),
     }
 }
 

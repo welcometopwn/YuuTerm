@@ -347,6 +347,56 @@ small,
   width: 24px;
   padding: 2px;
 }
+.sync-changes {
+  margin: 14px 0;
+}
+.sync-changes h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+.sync-changes small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.sync-changes ul {
+  max-height: 190px;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+}
+.sync-changes li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.sync-changes li + li {
+  border-top: 1px solid var(--line);
+}
+.sync-changes li span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sync-changes li[data-action="removed"] small {
+  color: var(--danger, #f38ba8);
+}
+.sync-status {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 16px;
+  font-size: 13px;
+}
+.sync-status dt {
+  color: var(--muted);
+}
+.sync-status dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .session-import-list {
   max-height: 260px;
   overflow: auto;
@@ -706,6 +756,11 @@ small,
   background: #203529;
   border-color: #47855b;
   color: #b9e4c4;
+}
+.app-notice.error {
+  background: #3a2126;
+  border-color: #a14a58;
+  color: #f5bcc5;
 }
 .workspace-actions {
   margin-left: auto;

@@ -1,7 +1,7 @@
 {
   "name": "yuuterm-ui",
   "private": true,
-  "version": "0.5.4",
+  "version": "0.5.5",
   "type": "module",
   "scripts": {
     "test:ui": "node --test tests/*.test.ts",
@@ -15,10 +15,10 @@
     "desktop:build": "tauri build --config crates/yuuterm-desktop/tauri.conf.json --no-bundle"
   },
   "dependencies": {
-    "@fontsource/fira-code": "5.3.0",
+    "@fontsource/fira-code": "5.3.1",
     "@fontsource/ibm-plex-mono": "5.3.2",
     "@fontsource/iosevka": "5.3.0",
-    "@fontsource/roboto-mono": "5.3.0",
+    "@fontsource/roboto-mono": "5.3.1",
     "@fontsource/source-code-pro": "5.3.1",
     "@tauri-apps/api": "2.12.5",
     "@xterm/addon-fit": "0.11.0",
@@ -38,7 +38,7 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
     "prettier": "3.10.3",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "vite": "8.4.4"
   },
   "license": "MIT"
