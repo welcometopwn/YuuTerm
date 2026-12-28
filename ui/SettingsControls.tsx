@@ -33,6 +33,48 @@ export function Toggle({
   );
 }
 
+export function NoticeDuration({
+  label,
+  hint,
+  value,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  value: number | null;
+  onChange: (secs: number | null) => void;
+}) {
+  const choices = [3, 5, 10, 30, 60];
+  if (value && !choices.includes(value)) choices.push(value);
+  return (
+    <label
+      className="preference-row"
+      data-setting={label}
+      data-keywords="message notification toast duration seconds hide"
+    >
+      <span>
+        {label}
+        <small>{hint}</small>
+      </span>
+      <select
+        aria-label={`${label} duration`}
+        value={value ?? "keep"}
+        onChange={(e) =>
+          onChange(e.target.value === "keep" ? null : Number(e.target.value))
+        }
+      >
+        <option value={0}>Hide</option>
+        {choices.map((secs) => (
+          <option key={secs} value={secs}>
+            {secs} seconds
+          </option>
+        ))}
+        <option value="keep">Until closed</option>
+      </select>
+    </label>
+  );
+}
+
 export function ThemePicker({
   theme,
   onChange,

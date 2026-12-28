@@ -757,6 +757,11 @@ small,
   border-color: #47855b;
   color: #b9e4c4;
 }
+.app-notice.error {
+  background: #3a2126;
+  border-color: #a14a58;
+  color: #f5bcc5;
+}
 .workspace-actions {
   margin-left: auto;
   display: flex;

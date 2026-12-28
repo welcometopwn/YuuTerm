@@ -220,10 +220,11 @@ export function EditMonitor({
         </p>
         <p className="hint">
           Review or save any unsaved editor changes first. YuuTerm cannot see
-          unsaved VS Code buffers. Reload replaces the local disk file and
-          retains a backup of its previous contents. VS Code may ask you to
-          resolve an editor conflict. Keep refreshing also loads later server
-          changes automatically until you save the file locally.
+          unsaved text in your editor. Reload replaces the local disk file and
+          retains a backup of its previous contents. Your editor may ask you to
+          resolve a conflict. Keep refreshing also loads later server changes
+          automatically until you save the file locally. You can turn this on
+          for all files in Settings &gt; Files.
         </p>
         {problem && (
           <p className="file-error" role="alert">

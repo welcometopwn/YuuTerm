@@ -155,7 +155,20 @@ export interface Behavior {
   command_notice_secs: number;
   keepalive_secs: number;
   auto_reconnect: boolean;
+  file_editor: FileEditor;
+  refresh_open_files: boolean;
+  success_secs: number | null;
+  info_secs: number | null;
+  error_secs: number | null;
 }
+export type FileEditor =
+  | "VsCode"
+  | "VsCodium"
+  | "Cursor"
+  | "NotepadPlusPlus"
+  | "SublimeText"
+  | "Notepad"
+  | "Ask";
 export const defaultBehavior: Behavior = {
   tab_flash: "System",
   notify_bell: true,
@@ -171,6 +184,11 @@ export const defaultBehavior: Behavior = {
   command_notice_secs: 30,
   keepalive_secs: 30,
   auto_reconnect: false,
+  file_editor: "VsCode",
+  refresh_open_files: false,
+  success_secs: 5,
+  info_secs: 10,
+  error_secs: 30,
 };
 export const behaviorOf = (prefs: { behavior?: Partial<Behavior> }) => ({
   ...defaultBehavior,

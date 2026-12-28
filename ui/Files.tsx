@@ -473,7 +473,7 @@ export function Files({
       if (result !== undefined) {
         created = true;
         setNewFile(null);
-        error(
+        notify(
           newFile.kind === "directory" ? "Directory created" : "File created",
         );
       }
