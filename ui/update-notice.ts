@@ -11,6 +11,12 @@ export interface UpdateStatus {
 
 export const skippedKey = "yuuterm.update.skipped";
 export const seenKey = "yuuterm.changelog.seen";
+export function markFirstRun(version: string | null) {
+  try {
+    if (version && localStorage.getItem(seenKey) === null)
+      localStorage.setItem(seenKey, version);
+  } catch {}
+}
 export function startupNotice(s: UpdateStatus) {
   try {
     if (s.available && localStorage.getItem(skippedKey) === s.latest)

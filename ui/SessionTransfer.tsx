@@ -4,6 +4,7 @@ import { Ellipsis } from "lucide-react";
 import { ContextMenu, type MenuState } from "./ContextMenu";
 import { radioNavigation } from "./radio-navigation";
 import { Modal } from "./Modal";
+import { SessionSync } from "./SessionSync";
 import { importGatewayNote } from "./gateways";
 import { protocolLabel, type Preferences, type Profile } from "./types";
 
@@ -40,6 +41,7 @@ export function SessionTransfer({
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [mode, setMode] = useState<Mode | null>(null);
   const [full, setFull] = useState(true);
+  const [syncing, setSyncing] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [saved, setSaved] = useState<number | null>(null);
   const [restoreSettings, setRestoreSettings] = useState(false);
@@ -91,8 +93,8 @@ export function SessionTransfer({
     <>
       <button
         className="icon session-transfer-button"
-        title="Session import and export"
-        aria-label="Session import and export"
+        title="Session import, export and sync"
+        aria-label="Session import, export and sync"
         disabled={busy}
         onClick={(e) => {
           e.stopPropagation();
@@ -102,17 +104,22 @@ export function SessionTransfer({
             y: r.bottom,
             actions: [
               {
-                label: "Import…",
+                label: "Import",
                 disabled: !enabled,
                 run: review,
               },
               {
-                label: "Export…",
+                label: "Export",
                 run: () => {
                   setSaved(null);
                   setFull(true);
                   setMode("export");
                 },
+              },
+              {
+                label: "Sync",
+                disabled: !enabled,
+                run: () => setSyncing(true),
               },
             ],
           });
@@ -121,6 +128,9 @@ export function SessionTransfer({
         <Ellipsis size={15} />
       </button>
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
+      {syncing && (
+        <SessionSync onApplied={onImported} onClose={() => setSyncing(false)} />
+      )}
       {mode && (
         <Modal
           title={

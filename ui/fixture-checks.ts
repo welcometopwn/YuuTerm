@@ -391,8 +391,10 @@ export async function checkFixture(ids: number[]) {
       return;
     }
     if (scope === "transfer") {
-      const { checkTransfer } = await import("./fixture-transfer-checks");
+      const { checkTransfer, checkSync } =
+        await import("./fixture-transfer-checks");
       await checkTransfer(ids, until, checks);
+      await checkSync(ids, until);
       await invoke("capture_report", { checks, passed: true });
       document.documentElement.dataset.fixtureChecks = "passed";
       return;

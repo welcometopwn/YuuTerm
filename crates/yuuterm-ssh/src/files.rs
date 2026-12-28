@@ -578,14 +578,15 @@ async fn download(
     state: &watch::Sender<Snapshot>,
     wake: &Wake,
 ) -> Result<FileResult> {
-    let attrs = regular(sftp, path, limit).await?;
+    let mut attrs = regular(sftp, path, limit).await?;
+    let expected = attrs.size.unwrap_or(0);
     let report = |offset: u64| crate::TransferProgress {
         upload: false,
         bytes: tree_base.unwrap_or(0) + offset,
         total: if tree_base.is_some() {
             None
         } else {
-            attrs.size
+            Some(expected)
         },
     };
     let parent = local
@@ -606,11 +607,16 @@ async fn download(
         let mut offset = 0;
         let mut last = None;
         progress(state, wake, report(0), &mut last);
-        loop {
-            match sftp.read(&handle, offset, CHUNK as u32).await {
+        while expected == 0 || offset < expected {
+            let length = if expected == 0 {
+                CHUNK
+            } else {
+                (expected - offset).min(CHUNK as u64) as usize
+            };
+            match sftp.read(&handle, offset, length as u32).await {
                 Ok(data) => {
                     ensure!(
-                        !data.data.is_empty() && data.data.len() <= CHUNK,
+                        !data.data.is_empty() && data.data.len() <= length,
                         "Invalid SFTP data length"
                     );
                     offset += data.data.len() as u64;
@@ -623,10 +629,13 @@ async fn download(
                 Err(e) => return Err(e.into()),
             }
         }
-        ensure!(
-            Some(offset) == attrs.size,
-            "Remote file changed size during download; partial retained"
-        );
+        if offset < expected {
+            attrs = sftp.fstat(&handle).await?.attrs;
+            ensure!(
+                attrs.size == Some(offset),
+                "Remote file changed size during download; partial retained"
+            );
+        }
         file.sync_all().await?;
         progress(state, wake, report(offset), &mut None);
         Ok(FileResult {

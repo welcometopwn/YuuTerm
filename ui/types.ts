@@ -211,6 +211,7 @@ export interface Bootstrap {
   can_save: boolean;
   notice: string;
   fixture: boolean;
+  first_run_version: string | null;
 }
 export interface FileEntry {
   name: string;

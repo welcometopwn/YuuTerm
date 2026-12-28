@@ -32,6 +32,8 @@
   and input broadcasting to selected terminals.
 - **Import and backup** — Session imports from MobaXterm, Royal TS CSV and
   mRemoteNG XML, plus encrypted backups of sessions and saved passwords.
+- **Sync** — The same sessions, commands and appearance on several PCs through
+  encrypted files in a shared folder or on a WebDAV server.
 
 ## Screenshots
 

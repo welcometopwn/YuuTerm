@@ -1519,3 +1519,56 @@ async fn clean_exit_is_not_a_lost_connection_but_a_dropped_server_is() {
     assert!(lost.connection_lost, "{}", lost.status);
     assert_eq!(lost.status, "Connection to the server was lost");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn downloads_of_changing_files_keep_a_consistent_copy() {
+    use tokio_util::sync::CancellationToken;
+    use yuuterm_ssh::files::FileAction as A;
+    let (dir, fixture, _engine, session) =
+        trusted_fixture_session(yuuterm_ssh::SshOptions::default()).await;
+    let original = (0..70_000u32).map(|i| i as u8).collect::<Vec<_>>();
+    {
+        let mut files = fixture.files.lock().unwrap();
+        for (name, size) in [
+            ("growing.log", Some(70_000)),
+            ("shrinking.log", Some(70_000)),
+            ("short.log", Some(70_000)),
+            ("unsized.txt", Some(0)),
+        ] {
+            let mut file = files["/fixture/read me.txt"].clone();
+            file.data = original.clone();
+            file.attrs.size = size;
+            files.insert(format!("/fixture/{name}"), file);
+        }
+    }
+    for (name, expected) in [
+        ("growing.log", Some(70_000)),
+        ("shrinking.log", Some(40_000)),
+        ("short.log", None),
+        ("unsized.txt", Some(70_000)),
+    ] {
+        let local = dir.path().join(name);
+        let result = session
+            .files()
+            .execute(
+                A::Download {
+                    path: format!("/fixture/{name}"),
+                    local: local.clone(),
+                    edit: true,
+                },
+                CancellationToken::new(),
+            )
+            .await;
+        match expected {
+            Some(length) => {
+                assert_eq!(result.unwrap().bytes, length as u64, "{name}");
+                assert_eq!(std::fs::read(local).unwrap(), original[..length], "{name}");
+            }
+            None => {
+                assert!(result.unwrap_err().contains("changed size"), "{name}");
+                assert!(!local.exists());
+            }
+        }
+    }
+    session.disconnect();
+}

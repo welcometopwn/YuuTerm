@@ -39,11 +39,11 @@ export async function checkSerialImport(
   const open = async () => {
     document
       .querySelector<HTMLButtonElement>(
-        '[aria-label="Session import and export"]',
+        '[aria-label="Session import, export and sync"]',
       )!
       .click();
-    await until(() => !!button("Import…"), "Import menu opens");
-    button("Import…").click();
+    await until(() => !!button("Import"), "Import menu opens");
+    button("Import").click();
     await until(
       () =>
         document.querySelectorAll(".session-import-list details").length === 4,

@@ -163,6 +163,18 @@ pub(super) fn duplicate_profile(
     c.prefs = candidate.clone();
     Ok(candidate)
 }
+pub(super) fn carry_credentials(old: &Profile, new: &mut Profile) -> Vec<Profile> {
+    let mut forget = Vec::new();
+    new.credential_id = old.credential_id.clone();
+    if !credentials::same_destination(old, new) {
+        // A changed destination or account never reuses the old password.
+        forget.push(old.clone());
+        new.credential_id.clear();
+    }
+    forget.extend(ssh_gateways::carry_gateway_credentials(old, new));
+    forget.extend(ssh_gateways::carry_tools_credential(old, new));
+    forget
+}
 /// The validated settings after saving `profile`, and the credential views of
 /// saved passwords that the new settings no longer use (forget them only after
 /// the save succeeded). Saved-password identities stay backend-owned.
@@ -192,14 +204,7 @@ pub(super) fn plan_profile_save(
             .iter_mut()
             .find(|p| p.id == profile.id)
             .ok_or("Session no longer exists")?;
-        profile.credential_id = old.credential_id.clone();
-        if !credentials::same_destination(old, &profile) {
-            // A changed destination or account never reuses the old password.
-            forget.push(old.clone());
-            profile.credential_id.clear();
-        }
-        forget.extend(ssh_gateways::carry_gateway_credentials(old, &mut profile));
-        forget.extend(ssh_gateways::carry_tools_credential(old, &mut profile));
+        forget.extend(carry_credentials(old, &mut profile));
         *old = profile;
     }
     candidate.validate()?;

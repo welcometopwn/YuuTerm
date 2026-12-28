@@ -22,6 +22,7 @@ pub(super) struct Edit {
     candidate: Option<Stamp>,
     pending: Option<String>,
     remote_ack: String,
+    follow: bool,
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -592,6 +593,7 @@ pub(super) async fn edit_open(
             origin: recovery_origin(&state, id)?,
             remote_ack: metadata_part(result.fingerprint.as_deref().unwrap_or_default()).to_owned(),
             acknowledged,
+            follow: false,
             stamp,
             candidate: None,
             pending: None,
@@ -806,6 +808,23 @@ pub(super) async fn edit_remote_changes(
         let Ok(local_revision) = yuuterm_ssh::files::local_revision(&local).await else {
             continue;
         };
+        let live = lock(&state.edits)?.get(&key).is_some_and(|e| {
+            e.follow
+                && e.baseline
+                    .as_deref()
+                    .and_then(|b| b.rsplit(':').next())
+                    .is_some_and(|hash| hash == local_revision)
+        });
+        if live
+            && load_server_version(&state, &client, &lease, key, &local_revision, false)
+                .await
+                .is_ok()
+        {
+            continue;
+        }
+        if let Some(e) = lock(&state.edits)?.get_mut(&key) {
+            e.follow = false;
+        }
         changes.push(RemoteChange {
             edit: EditView {
                 id: key,
@@ -828,6 +847,7 @@ pub(super) async fn edit_remote_decide(
     revision: String,
     local_revision: String,
     reload: bool,
+    follow: bool,
 ) -> Result<(), String> {
     main_only(&window)?;
     let _poll = state.edit_polling.lock().await;
@@ -837,11 +857,10 @@ pub(super) async fn edit_remote_decide(
     {
         return Err("Invalid file revision".into());
     }
-    let (id, path, local) = {
-        let edits = lock(&state.edits)?;
-        let e = edits.get(&edit_id).ok_or("Local edit no longer exists")?;
-        (e.live_id, e.remote.clone(), e.local.clone())
-    };
+    let id = lock(&state.edits)?
+        .get(&edit_id)
+        .ok_or("Local edit no longer exists")?
+        .live_id;
     let (client, lease) = begin(&state, id)?;
     if !reload {
         if let Some(e) = lock(&state.edits)?.get_mut(&edit_id) {
@@ -849,15 +868,25 @@ pub(super) async fn edit_remote_decide(
         }
         return Ok(());
     }
-    let check = client
-        .execute(
-            FileAction::Revision { path: path.clone() },
-            lease.cancel.clone(),
-        )
-        .await?;
-    if check.fingerprint.as_deref() != Some(&revision) {
-        return Err("Server file changed again; dismiss and review the latest version".into());
+    load_server_version(&state, &client, &lease, edit_id, &local_revision, true).await?;
+    if let Some(e) = lock(&state.edits)?.get_mut(&edit_id) {
+        e.follow = follow;
     }
+    Ok(())
+}
+async fn load_server_version(
+    state: &Backend,
+    client: &FileClient,
+    lease: &Lease,
+    edit_id: u64,
+    local_revision: &str,
+    backup: bool,
+) -> Result<(), String> {
+    let (path, local) = {
+        let edits = lock(&state.edits)?;
+        let e = edits.get(&edit_id).ok_or("Local edit no longer exists")?;
+        (e.remote.clone(), e.local.clone())
+    };
     if yuuterm_ssh::files::local_revision(&local)
         .await
         .map_err(|e| e.to_string())?
@@ -871,52 +900,23 @@ pub(super) async fn edit_remote_decide(
     let result = client
         .execute(
             FileAction::Download {
-                path: path.clone(),
+                path,
                 local: staged.clone(),
                 edit: true,
             },
             lease.cancel.clone(),
         )
         .await?;
-    let after = client
-        .execute(FileAction::Revision { path }, lease.cancel.clone())
-        .await?;
-    if after.fingerprint.as_deref() != Some(&revision)
-        || metadata_part(result.fingerprint.as_deref().unwrap_or_default()) != revision
-    {
-        return Err("Server file changed during download; local file retained".into());
+    let revision = metadata_part(result.fingerprint.as_deref().unwrap_or_default()).to_owned();
+    if backup {
+        back_up_local(&local, local_revision).await?;
     }
-    // Preserve the existing disk version before publication. Unsaved editor buffers
-    // are unknown to this external-editor integration and require user review.
-    let backup = tempfile::Builder::new()
-        .prefix(".local-backup-")
-        .tempfile_in(local.parent().ok_or("No staging directory")?)
-        .map_err(|e| e.to_string())?;
-    let (file, backup) = backup.keep().map_err(|e| e.to_string())?;
-    let mut dest = tokio::fs::File::from_std(file);
-    let mut source = tokio::fs::File::open(&local)
+    if yuuterm_ssh::files::local_revision(&local)
         .await
-        .map_err(|e| e.to_string())?;
-    let copied = tokio::io::copy(
-        &mut tokio::io::AsyncReadExt::take(&mut source, yuuterm_ssh::files::MAX_EDIT + 1),
-        &mut dest,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    dest.sync_all().await.map_err(|e| e.to_string())?;
-    drop(dest);
-    drop(source);
-    if copied > yuuterm_ssh::files::MAX_EDIT
-        || yuuterm_ssh::files::local_revision(&backup)
-            .await
-            .map_err(|e| e.to_string())?
-            != local_revision
-        || yuuterm_ssh::files::local_revision(&local)
-            .await
-            .map_err(|e| e.to_string())?
-            != local_revision
+        .map_err(|e| e.to_string())?
+        != local_revision
     {
-        return Err("Local file changed during reload; recovery copy retained".into());
+        return Err("Local file changed during reload; local copy retained".into());
     }
     if lease.cancel.is_cancelled() {
         return Err("Reload cancelled; local copy retained".into());
@@ -939,7 +939,36 @@ pub(super) async fn edit_remote_decide(
         e.candidate = None;
         e.pending = None;
     }
-    recovery::persist_id(&state, edit_id).await?;
+    recovery::persist_id(state, edit_id).await?;
+    Ok(())
+}
+async fn back_up_local(local: &std::path::Path, local_revision: &str) -> Result<(), String> {
+    let backup = tempfile::Builder::new()
+        .prefix(".local-backup-")
+        .tempfile_in(local.parent().ok_or("No staging directory")?)
+        .map_err(|e| e.to_string())?;
+    let (file, backup) = backup.keep().map_err(|e| e.to_string())?;
+    let mut dest = tokio::fs::File::from_std(file);
+    let mut source = tokio::fs::File::open(local)
+        .await
+        .map_err(|e| e.to_string())?;
+    let copied = tokio::io::copy(
+        &mut tokio::io::AsyncReadExt::take(&mut source, yuuterm_ssh::files::MAX_EDIT + 1),
+        &mut dest,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    dest.sync_all().await.map_err(|e| e.to_string())?;
+    drop(dest);
+    drop(source);
+    if copied > yuuterm_ssh::files::MAX_EDIT
+        || yuuterm_ssh::files::local_revision(&backup)
+            .await
+            .map_err(|e| e.to_string())?
+            != local_revision
+    {
+        return Err("Local file changed during reload; recovery copy retained".into());
+    }
     Ok(())
 }
 async fn stamp(path: &std::path::Path) -> Result<Stamp, String> {

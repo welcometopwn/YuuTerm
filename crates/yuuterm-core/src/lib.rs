@@ -10,6 +10,7 @@ pub mod mobaxterm;
 pub mod session_actions;
 pub mod session_icon;
 pub mod session_transfer;
+pub mod sync;
 pub mod vnc;
 pub mod wol;
 use serde::{Deserialize, Serialize};

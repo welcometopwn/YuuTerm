@@ -34,6 +34,11 @@ and a detached signature. YuuTerm checks the signature against its embedded
 public key before staging and again before launch. The executable itself
 has no Windows publisher signature.
 
+Sync is off until you set it up and runs only when you select it. It writes
+encrypted files to the folder or WebDAV server you choose. Saved passwords,
+private keys and trusted host keys are not included. Anyone with the passphrase
+and write access to the files can change your synced sessions and commands.
+
 Terminal logs can contain sensitive output. Logging is off by default.
 Plain session exports omit passwords. Encrypted backups can include saved
 passwords. Protect both the file and its passphrase. Neither format transfers

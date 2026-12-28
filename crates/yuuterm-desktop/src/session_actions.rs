@@ -39,6 +39,37 @@ pub async fn move_profiles(
     .map_err(|_| "Move worker stopped")?
 }
 
+pub(crate) async fn ensure_rdp_closed(window: &WebviewWindow, ids: &[u64]) -> Result<(), String> {
+    let ids = ids.to_vec();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            let _ = send.send(rdp::has_profiles(&ids));
+        })
+        .map_err(|_| "Cannot check RDP sessions")?;
+    if tokio::time::timeout(Duration::from_secs(2), receive)
+        .await
+        .map_err(|_| "RDP check timed out")?
+        .map_err(|_| "RDP check stopped")?
+    {
+        return Err("Close the selected RDP sessions before deleting them".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_closed(state: &Backend, ids: &[u64]) -> Result<(), String> {
+    if state.vnc.has_profiles(ids)? {
+        return Err("Close the selected VNC sessions before deleting them".into());
+    }
+    if lock(&state.sessions)?
+        .values()
+        .any(|s| ids.contains(&s.profile_id) && !s.live.snapshot().finished)
+    {
+        return Err("Disconnect the selected sessions before deleting them".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn delete_profiles(
     window: WebviewWindow,
@@ -49,32 +80,11 @@ pub async fn delete_profiles(
     if profile_ids.is_empty() || profile_ids.len() > 1000 {
         return Err("Select 1–1000 sessions".into());
     }
-    let check_ids = profile_ids.clone();
-    let (send, receive) = tokio::sync::oneshot::channel();
-    window
-        .run_on_main_thread(move || {
-            let _ = send.send(rdp::has_profiles(&check_ids));
-        })
-        .map_err(|_| "Cannot check RDP sessions")?;
-    if tokio::time::timeout(Duration::from_secs(2), receive)
-        .await
-        .map_err(|_| "RDP check timed out")?
-        .map_err(|_| "RDP check stopped")?
-    {
-        return Err("Close the selected RDP sessions before deleting them".into());
-    }
+    ensure_rdp_closed(&window, &profile_ids).await?;
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Backend>();
-        if state.vnc.has_profiles(&profile_ids)? {
-            return Err("Close the selected VNC sessions before deleting them".into());
-        }
-        if lock(&state.sessions)?
-            .values()
-            .any(|s| profile_ids.contains(&s.profile_id) && !s.live.snapshot().finished)
-        {
-            return Err("Disconnect the selected sessions before deleting them".into());
-        }
+        ensure_closed(&state, &profile_ids)?;
         let mut c = lock(&state.config)?;
         let removed: Vec<_> = edits::selected(&c.prefs, &profile_ids)?
             .into_iter()

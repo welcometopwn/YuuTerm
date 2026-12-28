@@ -101,7 +101,9 @@ export function EditMonitor({
             Date.now() >= remoteAt
           ) {
             remoteAt = Date.now() + 2000;
+            const started = Date.now();
             const remote = await invoke<Change[]>("edit_remote_changes");
+            remoteAt = Date.now() + Math.max(2000, (Date.now() - started) * 4);
             if (
               active &&
               !prompt.current &&
@@ -141,6 +143,7 @@ export function EditMonitor({
           revision: pending.revision,
           localRevision: pending.local_revision,
           reload: false,
+          follow: false,
         },
       );
     } catch (e) {
@@ -183,7 +186,7 @@ export function EditMonitor({
       setBusy(false);
     }
   };
-  const reload = async () => {
+  const reload = async (follow: boolean) => {
     if (!pending || working.current) return;
     working.current = true;
     setBusy(true);
@@ -194,6 +197,7 @@ export function EditMonitor({
         revision: pending.revision,
         localRevision: pending.local_revision,
         reload: true,
+        follow,
       });
       setPending(null);
     } catch (e) {
@@ -218,7 +222,8 @@ export function EditMonitor({
           Review or save any unsaved editor changes first. YuuTerm cannot see
           unsaved VS Code buffers. Reload replaces the local disk file and
           retains a backup of its previous contents. VS Code may ask you to
-          resolve an editor conflict.
+          resolve an editor conflict. Keep refreshing also loads later server
+          changes automatically until you save the file locally.
         </p>
         {problem && (
           <p className="file-error" role="alert">
@@ -229,9 +234,12 @@ export function EditMonitor({
           <button
             className="primary"
             disabled={busy}
-            onClick={() => void reload()}
+            onClick={() => void reload(false)}
           >
             Reload server version
+          </button>
+          <button disabled={busy} onClick={() => void reload(true)}>
+            Keep refreshing
           </button>
           <button disabled={busy} onClick={() => void decline()}>
             Keep local

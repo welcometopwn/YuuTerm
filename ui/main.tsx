@@ -109,7 +109,11 @@ import {
 } from "./types";
 
 import { UpdateNotice } from "./UpdateNotice";
-import { startupNotice, type UpdateStatus } from "./update-notice";
+import {
+  markFirstRun,
+  startupNotice,
+  type UpdateStatus,
+} from "./update-notice";
 import {
   parseDestination,
   explicitDestination,
@@ -483,6 +487,7 @@ function App() {
         if (!b.can_save && !b.fixture) setNotice(b.notice);
         setFixture(b.fixture);
         setMeasureWebgl(!!b.measure_webgl);
+        if (!b.fixture) markFirstRun(b.first_run_version);
         if (!b.fixture && b.prefs.update_check !== false)
           void invoke<UpdateStatus>("check_for_update")
             .then((status) => setUpdate(startupNotice(status)))
