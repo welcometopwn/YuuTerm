@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Bootstrap, Profile } from "./types";
 import { sshAuthLabel } from "./SessionTransfer";
+import { applyChrome, themes } from "./themes";
 type Until = (
   f: () => boolean | Promise<boolean>,
   name: string,
@@ -92,7 +93,7 @@ export async function checkTransfer(
   if (
     !text.includes("at least 12 characters") ||
     !text.includes("enter it twice") ||
-    !text.includes("user name field is ignored") ||
+    !text.includes("YuuTerm dialog") ||
     !text.includes("SSH key passphrases") ||
     !button("Choose file and passphrase") ||
     review.querySelector("input")
@@ -113,7 +114,7 @@ export async function checkTransfer(
   )
     throw new Error("Encrypted backup cancel changed preferences");
   checks.push(
-    "Encrypted backup review explains the Windows passphrase prompt, collects nothing and cancels cleanly",
+    "Encrypted backup review explains the YuuTerm passphrase prompt, collects nothing and cancels cleanly",
   );
   if (
     sshAuthLabel("Password") !== "Password" ||
@@ -352,7 +353,7 @@ export async function checkTransfer(
   );
 }
 
-export async function checkSync(ids: number[], until: Until) {
+export async function checkSync(ids: number[], until: Until, checks: string[]) {
   const menu = menuWith(until);
   if (document.querySelector("dialog[open]")) button("Cancel").click();
   await until(
@@ -396,6 +397,11 @@ export async function checkSync(ids: number[], until: Until) {
     pending.prefs.profiles.length
   )
     throw new Error("Sync preview changed sessions");
+  const refused = await invoke("sync_set_automatic", { enabled: true }).then(
+    () => false,
+    () => true,
+  );
+  if (!refused) throw Error("Automatic sync bypassed the first manual review");
   await invoke("capture_still", { name: "sync-preview" });
   await new Promise((resolve) => setTimeout(resolve, 1000));
   button("Apply and sync").click();
@@ -420,6 +426,96 @@ export async function checkSync(ids: number[], until: Until) {
         ?.textContent?.includes("up to date") === true,
     "A second sync finds nothing to change",
   );
+  const automatic = () =>
+    document.querySelector<HTMLInputElement>(
+      ".sync-dialog input[type=checkbox]",
+    );
+  const syncStatus = () =>
+    invoke<{ automatic: boolean; last_sync: number }>("sync_status");
+  if (automatic()?.checked || (await syncStatus()).automatic)
+    throw Error("Automatic sync must be opt-in");
+  automatic()!.click();
+  await until(
+    () => automatic()?.checked === true && !automatic()?.disabled,
+    "Automatic sync is enabled on this PC",
+  );
+  const baseline = (await syncStatus()).last_sync;
+  await until(() => {
+    const dialog = document.querySelector<HTMLElement>(".sync-dialog");
+    const location = dialog?.querySelector(".sync-path");
+    const action = dialog?.querySelector(".dialog-actions .primary");
+    return (
+      !!dialog &&
+      !!location &&
+      !!action &&
+      dialog.scrollWidth <= dialog.clientWidth &&
+      location.scrollWidth <= location.clientWidth &&
+      action.getBoundingClientRect().right <=
+        dialog.getBoundingClientRect().right
+    );
+  }, "Sync location and actions fit without horizontal scrolling");
+  const dialog = document.querySelector<HTMLElement>(".sync-dialog")!;
+  const location = dialog.querySelector<HTMLElement>(".sync-location")!;
+  const chrome = document.documentElement.style.cssText;
+  const rgb = (hex: string) =>
+    `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
+  try {
+    dialog.style.width = "320px";
+    for (const theme of themes) {
+      applyChrome(theme);
+      if (
+        getComputedStyle(dialog).backgroundColor !== rgb(theme.ui.chrome) ||
+        getComputedStyle(location).backgroundColor !== rgb(theme.ui.side) ||
+        dialog.scrollWidth > dialog.clientWidth ||
+        location.scrollWidth > location.clientWidth
+      ) {
+        throw Error(`Sync layout or palette mismatch for ${theme.id}`);
+      }
+    }
+  } finally {
+    document.documentElement.style.cssText = chrome;
+    dialog.style.removeProperty("width");
+  }
+  checks.push(`Compact sync dialog fits all ${themes.length} themes`);
+  await invoke("capture_still", { name: "sync-automatic" });
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  document
+    .querySelector<HTMLButtonElement>(
+      ".sync-dialog .dialog-actions button:last-child",
+    )!
+    .click();
+  await until(
+    () => !document.querySelector("dialog[open]"),
+    "Sync closes before background work",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 9000));
+  await until(
+    async () => (await syncStatus()).last_sync > baseline,
+    "Automatic encrypted sync completes without a dialog",
+  );
+  await until(
+    () =>
+      document
+        .querySelector(".session-list")
+        ?.textContent?.includes("Studio NAS") === true,
+    "The background sync shows a rename delivered by another device",
+  );
+  await menu("Sync");
+  await until(
+    () => automatic()?.checked === true,
+    "Sync remembers the local opt-in",
+  );
+  automatic()!.click();
+  await until(
+    async () =>
+      automatic()?.checked === false && !(await syncStatus()).automatic,
+    "Automatic sync can be disabled without disconnecting",
+  );
+  const disabled = await invoke("sync_preview", { automatic: true }).then(
+    () => false,
+    () => true,
+  );
+  if (!disabled) throw Error("An automatic check ran after opt-out");
   button("Stop syncing").click();
   await until(
     () =>

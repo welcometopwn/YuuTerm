@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { selectEntry, MAX_SELECTION } from "../ui/file-selection.ts";
+import { selectEntry, TypeAhead, MAX_SELECTION } from "../ui/file-selection.ts";
 
 const names = ["a", "b", "c", "d", "e"];
 const start = { selected: [] as string[], anchor: null as string | null };
@@ -50,4 +50,30 @@ test("selection is capped at the bulk operation limit", () => {
   let s = selectEntry(many, start, "f0", {});
   s = selectEntry(many, s, many.at(-1)!, { shift: true });
   assert.equal(s.selected.length, MAX_SELECTION);
+});
+
+test("typing a letter jumps to the first match, repeats cycle and prefixes narrow", () => {
+  const list = [
+    "docker",
+    "ldap",
+    "Logs",
+    "lib",
+    "readme",
+    "license",
+    "my file",
+  ];
+  const type = new TypeAhead();
+  assert.equal(type.find(list, null, "l", 0), "ldap");
+  assert.equal(type.find(list, "ldap", "l", 100), "Logs");
+  assert.equal(type.find(list, "license", "l", 5000), "ldap");
+  assert.equal(type.find(list, "ldap", "i", 5100), "lib");
+  assert.equal(type.find(list, "lib", "c", 5200), "license");
+  assert.equal(type.find(list, "license", "r", 9000), "readme");
+  assert.equal(type.find(list, "readme", "x", 12000), null);
+  assert.equal(type.find(list, "readme", " ", 15000), undefined);
+  for (const key of "my") type.find(list, null, key, 20000);
+  assert.equal(type.find(list, null, " ", 20001), "my file");
+  type.reset();
+  assert.equal(type.find(list, null, "d", 20002), "docker");
+  assert.equal(new TypeAhead().find([], null, "a", 0), null);
 });

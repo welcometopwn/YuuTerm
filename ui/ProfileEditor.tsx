@@ -3,6 +3,7 @@ import { StatisticsEditor } from "./StatisticsEditor";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LogRotationSettings } from "./LogRotationSettings";
 import { GatewayEditor } from "./GatewayEditor";
+import { Network } from "./Network";
 import { invoke } from "@tauri-apps/api/core";
 import { terminalFontChoices } from "./terminal-font";
 import { KeyFileInput } from "./KeyFileInput";
@@ -347,7 +348,11 @@ export function ProfileEditor({
                         ? { host: "" }
                         : {}),
                       ...(!["Ssh", "Telnet", "Rdp", "Vnc"].includes(protocol)
-                        ? { gateways: [], proxy: undefined }
+                        ? {
+                            gateways: [],
+                            proxy: undefined,
+                            wireguard: undefined,
+                          }
                         : {}),
                       ...(protocol === "Local"
                         ? {
@@ -584,7 +589,7 @@ export function ProfileEditor({
                   <option value="Vnc">VNC password (X509Vnc)</option>
                 </select>
                 <small>
-                  Sign in through Windows after certificate verification.
+                  Sign in through YuuTerm after certificate verification.
                   Changed certificates block the connection.
                 </small>
               </label>
@@ -653,9 +658,9 @@ export function ProfileEditor({
                   </>
                 ) : p.ssh.auth === "Password" ? (
                   <small>
-                    A Windows prompt asks for the password when connecting;
-                    "Remember me" keeps it in the Windows Credential Manager for
-                    this saved connection on this computer, never in the
+                    YuuTerm asks for the password when connecting; "Remember on
+                    this computer" keeps it in the Windows Credential Manager
+                    for this saved connection on this computer, never in the
                     bookmark file.
                   </small>
                 ) : (
@@ -668,7 +673,8 @@ export function ProfileEditor({
                     />
                     <small>
                       An encrypted key asks for its passphrase when connecting;
-                      "Remember me" keeps it in the Windows Credential Manager.
+                      "Remember on this computer" keeps it in the Windows
+                      Credential Manager.
                     </small>
                   </label>
                 )}
@@ -968,10 +974,10 @@ export function ProfileEditor({
             aria-labelledby="session-tab-gateway"
             hidden={tab !== "gateway"}
           >
+            <Network profile={p} onChange={change} />
             <GatewayEditor
               profile={p}
               profiles={profiles}
-              onProxy={(proxy) => change({ proxy })}
               onChange={(gateways) => change({ gateways })}
             />
           </div>

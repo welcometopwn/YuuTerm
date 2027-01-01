@@ -38,9 +38,9 @@ export async function checkSshPasswordEditor(
       document
         .querySelector("dialog[open]")!
         .textContent!.includes(
-          "A Windows prompt asks for the password when connecting",
+          "YuuTerm asks for the password when connecting",
         ),
-    "SSH Password option explains the Windows prompt at connect time",
+    "SSH Password option explains the YuuTerm prompt at connect time",
   );
   const labels = Array.from(
     document.querySelectorAll("dialog[open] label"),

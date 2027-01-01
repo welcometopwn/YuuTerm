@@ -1,3 +1,4 @@
+import palettes from "./chrome-colors.json" with { type: "json" };
 import type { ITheme } from "@xterm/xterm";
 
 /** App chrome colors; applied as CSS custom properties on the document. */
@@ -49,20 +50,7 @@ export const themes: Theme[] = [
   {
     id: "neutral",
     label: "Neutral dark",
-    ui: {
-      text: "#dedfe3",
-      chrome: "#202125",
-      side: "#1b1c20",
-      surface: "#151619",
-      line: "#33353b",
-      muted: "#a0a4ae",
-      accent: "#a8bfdc",
-      control: "#292b30",
-      controlLine: "#41434a",
-      field: "#17181b",
-      primary: "#354356",
-      primaryLine: "#52637a",
-    },
+    ui: palettes["neutral"],
     terminal: {
       background: "#151619",
       foreground: "#dedfe3",
@@ -73,20 +61,7 @@ export const themes: Theme[] = [
   {
     id: "catppuccin-mocha",
     label: "Catppuccin Mocha",
-    ui: {
-      text: "#cdd6f4",
-      chrome: "#252537",
-      side: "#181825",
-      surface: "#1e1e2e",
-      line: "#38384f",
-      muted: "#a6adc8",
-      accent: "#cba6f7",
-      control: "#313244",
-      controlLine: "#45475a",
-      field: "#181825",
-      primary: "#45405b",
-      primaryLine: "#76648c",
-    },
+    ui: palettes["catppuccin-mocha"],
     terminal: {
       background: "#1e1e2e",
       foreground: "#cdd6f4",
@@ -115,20 +90,7 @@ export const themes: Theme[] = [
   {
     id: "catppuccin-macchiato",
     label: "Catppuccin Macchiato",
-    ui: {
-      text: "#cad3f5",
-      chrome: "#2b2e43",
-      side: "#1e2030",
-      surface: "#24273a",
-      line: "#3e4259",
-      muted: "#a5adcb",
-      accent: "#c6a0f6",
-      control: "#363a4f",
-      controlLine: "#494d64",
-      field: "#1e2030",
-      primary: "#4a4466",
-      primaryLine: "#7a6a99",
-    },
+    ui: palettes["catppuccin-macchiato"],
     terminal: {
       background: "#24273a",
       foreground: "#cad3f5",
@@ -157,20 +119,7 @@ export const themes: Theme[] = [
   {
     id: "catppuccin-frappe",
     label: "Catppuccin Frappé",
-    ui: {
-      text: "#c6d0f5",
-      chrome: "#363a4f",
-      side: "#292c3c",
-      surface: "#303446",
-      line: "#474c63",
-      muted: "#a5adce",
-      accent: "#ca9ee6",
-      control: "#414559",
-      controlLine: "#51576d",
-      field: "#292c3c",
-      primary: "#554c6e",
-      primaryLine: "#8572a0",
-    },
+    ui: palettes["catppuccin-frappe"],
     terminal: {
       background: "#303446",
       foreground: "#c6d0f5",
@@ -199,20 +148,7 @@ export const themes: Theme[] = [
   {
     id: "dracula",
     label: "Dracula",
-    ui: {
-      text: "#f8f8f2",
-      chrome: "#21222c",
-      side: "#21222c",
-      surface: "#282a36",
-      line: "#3b3d4d",
-      muted: "#a4adcf",
-      accent: "#bd93f9",
-      control: "#343746",
-      controlLine: "#4a4d61",
-      field: "#21222c",
-      primary: "#4e4470",
-      primaryLine: "#7e68b0",
-    },
+    ui: palettes["dracula"],
     terminal: {
       background: "#282a36",
       foreground: "#f8f8f2",
@@ -241,20 +177,7 @@ export const themes: Theme[] = [
   {
     id: "nord",
     label: "Nord",
-    ui: {
-      text: "#eceff4",
-      chrome: "#3b4252",
-      side: "#2b303b",
-      surface: "#2e3440",
-      line: "#434c5e",
-      muted: "#a9b2c3",
-      accent: "#88c0d0",
-      control: "#3b4252",
-      controlLine: "#4c566a",
-      field: "#272c36",
-      primary: "#3e5874",
-      primaryLine: "#5e81ac",
-    },
+    ui: palettes["nord"],
     terminal: {
       background: "#2e3440",
       foreground: "#d8dee9",
@@ -283,20 +206,7 @@ export const themes: Theme[] = [
   {
     id: "gruvbox-dark",
     label: "Gruvbox Dark",
-    ui: {
-      text: "#ebdbb2",
-      chrome: "#32302f",
-      side: "#1d2021",
-      surface: "#282828",
-      line: "#45403d",
-      muted: "#a89984",
-      accent: "#fabd2f",
-      control: "#3c3836",
-      controlLine: "#504945",
-      field: "#1d2021",
-      primary: "#5a4a24",
-      primaryLine: "#8f7432",
-    },
+    ui: palettes["gruvbox-dark"],
     terminal: {
       background: "#282828",
       foreground: "#ebdbb2",
@@ -325,20 +235,7 @@ export const themes: Theme[] = [
   {
     id: "tokyo-night",
     label: "Tokyo Night",
-    ui: {
-      text: "#c0caf5",
-      chrome: "#1f2335",
-      side: "#16161e",
-      surface: "#1a1b26",
-      line: "#292e42",
-      muted: "#9aa5ce",
-      accent: "#7aa2f7",
-      control: "#24283b",
-      controlLine: "#3b4261",
-      field: "#16161e",
-      primary: "#2f3f6b",
-      primaryLine: "#4a609e",
-    },
+    ui: palettes["tokyo-night"],
     terminal: {
       background: "#1a1b26",
       foreground: "#c0caf5",
@@ -367,20 +264,7 @@ export const themes: Theme[] = [
   {
     id: "one-dark",
     label: "One Dark",
-    ui: {
-      text: "#d7dae0",
-      chrome: "#21252b",
-      side: "#21252b",
-      surface: "#282c34",
-      line: "#3a3f4b",
-      muted: "#9da5b4",
-      accent: "#61afef",
-      control: "#2c313a",
-      controlLine: "#434957",
-      field: "#1e2227",
-      primary: "#2e4a66",
-      primaryLine: "#46709a",
-    },
+    ui: palettes["one-dark"],
     terminal: {
       background: "#282c34",
       foreground: "#abb2bf",
@@ -409,20 +293,7 @@ export const themes: Theme[] = [
   {
     id: "rose-pine",
     label: "Rosé Pine",
-    ui: {
-      text: "#e0def4",
-      chrome: "#1f1d2e",
-      side: "#1f1d2e",
-      surface: "#191724",
-      line: "#2a273f",
-      muted: "#908caa",
-      accent: "#ebbcba",
-      control: "#26233a",
-      controlLine: "#403d52",
-      field: "#1f1d2e",
-      primary: "#403d52",
-      primaryLine: "#6e6a86",
-    },
+    ui: palettes["rose-pine"],
     terminal: {
       background: "#191724",
       foreground: "#e0def4",
@@ -451,20 +322,7 @@ export const themes: Theme[] = [
   {
     id: "kanagawa",
     label: "Kanagawa",
-    ui: {
-      text: "#dcd7ba",
-      chrome: "#2a2a37",
-      side: "#16161d",
-      surface: "#1f1f28",
-      line: "#363646",
-      muted: "#a6a69c",
-      accent: "#7e9cd8",
-      control: "#2a2a37",
-      controlLine: "#363646",
-      field: "#16161d",
-      primary: "#2d4f67",
-      primaryLine: "#4a7090",
-    },
+    ui: palettes["kanagawa"],
     terminal: {
       background: "#1f1f28",
       foreground: "#dcd7ba",
@@ -493,20 +351,7 @@ export const themes: Theme[] = [
   {
     id: "solarized-dark",
     label: "Solarized Dark",
-    ui: {
-      text: "#93a1a1",
-      chrome: "#073642",
-      side: "#00252e",
-      surface: "#002b36",
-      line: "#0d4452",
-      muted: "#839496",
-      accent: "#268bd2",
-      control: "#073642",
-      controlLine: "#1c5361",
-      field: "#00252e",
-      primary: "#0f4f74",
-      primaryLine: "#268bd2",
-    },
+    ui: palettes["solarized-dark"],
     terminal: {
       background: "#002b36",
       foreground: "#839496",

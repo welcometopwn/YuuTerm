@@ -532,8 +532,9 @@ export function VncPane({
               verified.
             </p>
             <p>
-              Continue with your saved password or sign in with the Windows
-              Security dialog. Choose "Remember me" to save it on this computer.
+              Continue with your saved password or sign in with the YuuTerm
+              dialog. Choose "Remember on this computer" to save it on this
+              computer.
             </p>
             {prompt.auth === "Vnc" && (
               <p className="hint">

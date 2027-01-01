@@ -1,0 +1,88 @@
+dialog.ai-dialog {
+  width: 560px;
+}
+.ai-dialog p {
+  overflow-wrap: anywhere;
+}
+.ai-dialog .ai-command {
+  max-height: 40dvh;
+  font-family: Consolas, monospace;
+  white-space: pre-wrap;
+}
+.ai-dialog .dialog-actions small {
+  margin-right: auto;
+  color: var(--muted);
+}
+.ai-activity {
+  max-height: min(24dvh, 220px);
+  margin: 12px 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  font-size: 12px;
+}
+.ai-activity li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.ai-activity code {
+  max-height: 90px;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.ai-activity span,
+.ai-activity small,
+.ai-empty {
+  color: var(--muted);
+}
+.ai-setup pre {
+  max-height: 220px;
+  overflow: auto;
+  padding: 10px 12px;
+  background: #151619;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ai-shared {
+  color: var(--accent);
+}
+.tab-ai {
+  color: var(--accent);
+}
+
+.ai-permissions {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.ai-permissions label {
+  margin: 0;
+  font-size: 13px;
+}
+.ai-permissions .ai-command-mode {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.ai-command-mode select {
+  width: auto;
+  max-width: 100%;
+}
+.ai-dialog .ai-note {
+  color: var(--muted);
+  font-size: 13px;
+}
+.ai-dialog .dialog-actions .danger {
+  margin-right: auto;
+}

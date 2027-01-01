@@ -27,6 +27,8 @@ import { WindowControls } from "./WindowControls";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  Bot,
+  BotMessageSquare,
   Plus,
   Undo2,
   Search,
@@ -62,8 +64,13 @@ import {
   useWorkspaceLayout,
   updateWorkspaceLayout,
 } from "./use-workspace-layout";
-import { toolsWidth } from "./workspace-layout";
+import {
+  SIDEBAR_WIDE_FROM,
+  toggleSidebarWidth,
+  toolsWidth,
+} from "./workspace-layout";
 import { transfers } from "./transfer-queue";
+import { deletions } from "./delete-queue";
 import { pinnedFirst } from "./tab-order";
 import { connectionState } from "./connection-state";
 import { MoveToGroup } from "./MoveToGroup";
@@ -89,6 +96,10 @@ import {
   type SavedWorkspace,
 } from "./saved-workspaces";
 import { defaultStatistics, sessionStatistics } from "./statistics-format";
+import { AiApproval, AiSession } from "./AiAccess";
+import { Chat } from "./Chat";
+import { autoKey } from "./network-presets";
+import { useAiAccess } from "./use-ai-access";
 import { Statistics } from "./Statistics";
 import { ContextMenu, type MenuState } from "./ContextMenu";
 import {
@@ -133,6 +144,7 @@ import { RestoreEdits } from "./RestoreEdits";
 import { Files } from "./Files";
 
 import { Modal } from "./Modal";
+import { useAutomaticSync } from "./useAutomaticSync";
 import { SessionTransfer } from "./SessionTransfer";
 import { SessionIcon } from "./SessionIcon";
 
@@ -221,6 +233,20 @@ function App() {
     setSidebarWidth(
       Math.max(200, Math.min(Math.max(200, window.innerWidth - 160), width)),
     );
+  const toggleSidebar = () => {
+    try {
+      const next = toggleSidebarWidth(workspaceLayout);
+      updateWorkspaceLayout({
+        ...next,
+        sidebarWidth: Math.max(
+          200,
+          Math.min(window.innerWidth - 160, next.sidebarWidth),
+        ),
+      });
+    } catch (e) {
+      error(`Could not save sidebar layout: ${e}`);
+    }
+  };
   const [contextMenu, setContextMenu] = useState<MenuState | null>(null);
   const [profileIconBusy, setProfileIconBusy] = useState(false);
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
@@ -237,6 +263,7 @@ function App() {
   const [editMonitoring, setEditMonitoring] = useState(false);
   const [autoUploadIds, setAutoUploadIds] = useState<number[]>([]);
   const [noticeBottom, setNoticeBottom] = useState(12);
+  const [chatOpen, setChatOpen] = useState(false);
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [workspacesOpen, setWorkspacesOpen] = useState(false);
   const [booted, setBooted] = useState(false);
@@ -313,6 +340,14 @@ function App() {
 
   const toolsLive = (rdpId: number) =>
     lives.find((l) => l.profileId === RDP_TOOLS_KEY + rdpId);
+  const unlockKey = async (
+    profileId: number,
+    tools: boolean,
+    current: () => boolean,
+  ) =>
+    current() &&
+    (await invoke<boolean>("key_passphrase", { profileId, tools })) &&
+    current();
   const autoTools = useRef(new Set<number>());
   const startTools = async (rdpId: number, automatic = false) => {
     const key = RDP_TOOLS_KEY + rdpId;
@@ -326,6 +361,8 @@ function App() {
     const request = starting.current.begin(key);
     if (!request) return;
     try {
+      if (!automatic && !(await unlockKey(rdpId, true, request.current)))
+        return;
       const started = await invoke<{
         id: number;
         protocol: Protocol;
@@ -366,6 +403,12 @@ function App() {
     [settings, setSettings] = useState(false),
     [paste, setPaste] = useState<Paste | null>(null),
     [fixture, setFixture] = useState(false);
+  const autoSync = useAutomaticSync(
+    booted && (canSave || fixture),
+    prefs,
+    setPrefs,
+    setNotice,
+  );
   const [fixtureScope, setFixtureScope] = useState("");
   const [measureWebgl, setMeasureWebgl] = useState(false);
   const useGpu =
@@ -433,9 +476,11 @@ function App() {
   const fixtureChecked = useRef(false);
 
   useEffect(() => {
-    transfers.retainConnections(
-      new Set(lives.filter((l) => l.protocol === "Ssh").map((l) => l.id)),
+    const ids = new Set(
+      lives.filter((l) => l.protocol === "Ssh").map((l) => l.id),
     );
+    transfers.retainConnections(ids);
+    deletions.retainConnections(ids);
   }, [lives]);
   const activeId = panes[focused],
     active = activeId === null ? undefined : profilesById.get(activeId),
@@ -445,6 +490,28 @@ function App() {
   const openRef = useRef(open);
   openRef.current = open;
   const error = (e: unknown) => setNotice(String(e), "error");
+  const ai = useAiAccess(
+    lives.map((l) => `${l.id}:${!!l.meta?.finished}`).join(),
+    error,
+  );
+  const [aiSession, setAiSession] = useState<number | null>(null);
+  const aiSessionLive = lives.find(
+    (l) => l.id === aiSession && l.meta?.connected && !l.meta.finished,
+  );
+  const selectedShare = ai.shares.find((s) => s.id === aiSession);
+  const aiShared = useMemo(
+    () =>
+      new Set(
+        lives
+          .filter((l) => ai.shares.some((s) => s.id === l.id))
+          .map((l) => l.profileId),
+      ),
+    [lives, ai.shares],
+  );
+  const liveName = (id: number) => {
+    const live = lives.find((l) => l.id === id);
+    return (live && profilesById.get(live.profileId)?.name) ?? "Session";
+  };
   const { attention, attend, clearAttention } = useTabAttention(
     activeId,
     open,
@@ -749,9 +816,21 @@ function App() {
       if (!request.current()) return;
       const graphical =
         protocolOverride ?? profilesById.get(profileId)?.protocol;
+      const tunnel = profilesById.get(profileId)?.wireguard;
+      if (tunnel && localStorage.getItem(autoKey(tunnel)) === "1") {
+        await invoke("wireguard_tunnel", { name: tunnel, action: "start" });
+        if (!request.current()) return;
+      }
       // Start loading xterm alongside IPC. A failed preload can retry on mount.
       if (graphical !== "Rdp" && graphical !== "Vnc")
         void TerminalPane.preload().catch(() => {});
+      if (
+        graphical !== "Local" &&
+        graphical !== "Serial" &&
+        (!(await unlockKey(profileId, false, request.current)) ||
+          !request.current())
+      )
+        return;
       const { id, protocol, telnetLineEditing } =
         graphical === "Rdp" || graphical === "Vnc"
           ? {
@@ -902,13 +981,11 @@ function App() {
     setRdpTools((t) => t.filter((v) => v !== profileId));
     setSshTools((t) => t.filter((v) => v !== profileId));
     setOpen((ids) => ids.filter((id) => id !== profileId));
-    // No tab left: back to the single view with the home screen.
     if (!rest.length) applyLayout(1);
     const cleared = panes.map((i) => (i === profileId ? null : i));
     const shown = next === undefined ? -1 : cleared.indexOf(next);
     // A tab already visible in another pane just takes focus; it never moves.
     if (shown >= 0 && shown < layout) setFocused(shown);
-    // Other hidden tabs then fill any pane left empty.
     setPanes((a) => {
       const left = a.map((i) => (i === profileId ? null : i));
       return fillPanes(
@@ -1109,7 +1186,6 @@ function App() {
   const applyLayout = (n: number) => {
     setLayout(n);
     setFocused((i) => Math.min(i, n - 1));
-    // More panes: open tabs that were hidden fill them side by side.
     setPanes((a) => fillPanes(a, n, openRef.current));
   };
   useEffect(() => {
@@ -1293,7 +1369,6 @@ function App() {
   const visibleSessionIds = sidebarGroups
     .filter((g) => !g.name || !!filter.trim() || !collapsed.has(g.name))
     .flatMap((g) => g.profiles.map((p) => p.id));
-  // The empty-pane chooser offers only sessions without an open tab.
   const closedProfiles = useMemo(() => {
     const ids = new Set(open);
     return prefs.profiles.filter((p) => !ids.has(p.id));
@@ -1484,7 +1559,6 @@ function App() {
         ? siblings[siblings.findIndex((p) => p.id === profile.id) + 1]
         : profile;
       if (lowerHalf && !next) {
-        // Below the last row of its group: append to that group.
         drag.destination = { group: profile.group ?? "", before: null };
         indicator = `after:${profile.id}`;
       } else {
@@ -1498,7 +1572,6 @@ function App() {
       };
       indicator = `group:${drag.destination.group}`;
     } else if (target?.hasAttribute("data-session-list")) {
-      // Empty space below the list: append to the last group.
       const last = sidebarGroups[sidebarGroups.length - 1];
       const lastRow = last?.profiles[last.profiles.length - 1];
       drag.destination =
@@ -1718,10 +1791,14 @@ function App() {
         },
         ...(p.protocol === "Rdp" ||
         p.protocol === "Vnc" ||
-        (p.protocol === "Ssh" && p.ssh.auth === "Password")
+        (p.protocol === "Ssh" &&
+          (p.ssh.auth === "Password" || p.ssh.auth === "KeyFile"))
           ? [
               {
-                label: "Forget saved password",
+                label:
+                  p.protocol === "Ssh" && p.ssh.auth === "KeyFile"
+                    ? "Forget saved passphrase"
+                    : "Forget saved password",
                 run: () => {
                   void invoke<Preferences>("forget_saved_password", {
                     profileId: p.id,
@@ -1729,7 +1806,9 @@ function App() {
                     .then((updated) => {
                       setPrefs(updated);
                       setNotice(
-                        "Saved password removed for " + p.name,
+                        (p.protocol === "Ssh" && p.ssh.auth === "KeyFile"
+                          ? "Saved passphrase removed for "
+                          : "Saved password removed for ") + p.name,
                         "success",
                       );
                     })
@@ -1864,6 +1943,7 @@ function App() {
             <div className="section-label">
               SAVED SESSIONS
               <SessionTransfer
+                autoSync={autoSync}
                 enabled={canSave || fixture}
                 count={savedCount}
                 onImported={setPrefs}
@@ -2106,8 +2186,8 @@ function App() {
           <Files
             key={activeLive?.id ?? "none"}
             expandable
-            expanded={sidebarWidth >= 500}
-            onResize={(expanded) => resizeSidebar(expanded ? 740 : 248)}
+            expanded={sidebarWidth >= SIDEBAR_WIDE_FROM}
+            onResize={toggleSidebar}
             live={activeLive}
             onFollowShell={onFollowShell}
             error={error}
@@ -2175,6 +2255,7 @@ function App() {
             flash={behaviorOf(prefs).tab_flash}
             open={open}
             pinned={pinned}
+            shared={aiShared}
             profiles={profilesById}
             activeId={activeId}
             attention={attention}
@@ -2207,13 +2288,19 @@ function App() {
               >
                 <Send size={15} />
               </button>
+              <span className="tool-divider" aria-hidden="true" />
               <button
                 className="icon"
-                title="Show remote files"
+                title={
+                  sidebar && side === "files"
+                    ? "Back to sessions"
+                    : "Show remote files"
+                }
                 aria-label="Show remote files"
+                aria-pressed={sidebar && side === "files"}
                 onClick={() => {
+                  setSide(sidebar && side === "files" ? "sessions" : "files");
                   setSidebar(true);
-                  setSide("files");
                 }}
               >
                 <Folder />
@@ -2260,6 +2347,16 @@ function App() {
                   })}
                 </div>
               </details>
+              <span className="tool-divider" aria-hidden="true" />
+              <button
+                className="icon"
+                title={chatOpen ? "Hide AI chat" : "Open AI chat"}
+                aria-label="AI chat"
+                aria-pressed={chatOpen}
+                onClick={() => setChatOpen((open) => !open)}
+              >
+                <BotMessageSquare />
+              </button>
             </div>
             <button
               className="icon"
@@ -2482,6 +2579,22 @@ function App() {
                       }}
                     >
                       <PanelRight size={14} />
+                    </button>
+                  )}
+                  {currentProtocol === "Ssh" && ai.enabled && l && (
+                    <button
+                      className={`icon ai-access-action ${aiShared.has(id) ? "ai-shared" : ""}`}
+                      aria-label="AI access"
+                      title={
+                        aiShared.has(id)
+                          ? "Shared with AI tools"
+                          : "Share with AI tools"
+                      }
+                      aria-pressed={aiShared.has(id)}
+                      disabled={!l.meta?.connected || l.meta.finished}
+                      onClick={() => setAiSession(l.id)}
+                    >
+                      <Bot size={14} />
                     </button>
                   )}
                   {currentProtocol === "Ssh" && (
@@ -2840,7 +2953,7 @@ function App() {
                           : p.protocol === "Serial"
                             ? "Ready to open the COM device. Connecting may change control lines."
                             : p.protocol === "Rdp"
-                              ? "Ready to open the remote desktop. Windows asks for credentials and, if needed, about the server certificate."
+                              ? "Ready to open the remote desktop. YuuTerm asks for credentials. Windows may ask about the server certificate."
                               : "Ready to open VNC over validated TLS. You will review unknown certificates and enter a password."}
                     </p>
                     {preparing.includes(p.id) ? (
@@ -2965,6 +3078,7 @@ function App() {
           )}
         </SplitWorkspace>
       </main>
+      <Chat ai={ai} name={liveName} open={chatOpen} setOpen={setChatOpen} />
       {notice && (
         <div
           // A native RDP desktop would cover the bottom corner; while one is
@@ -3179,7 +3293,10 @@ function App() {
                   draft.font_size > 32)) ||
               !draft.name.trim() ||
               (!draft.host.trim() && draft.protocol !== "Local") ||
+              draft.wireguard === "" ||
+              (draft.proxy?.kind === "Vpn" && !draft.proxy.host) ||
               (draft.proxy &&
+                draft.proxy.kind !== "Vpn" &&
                 (!draft.proxy.host ||
                   draft.proxy.port < 1 ||
                   draft.proxy.port > 65535 ||
@@ -3251,6 +3368,25 @@ function App() {
             setSettings(false);
             setNotice("");
           }}
+        />
+      )}
+      {aiSessionLive && (
+        <AiSession
+          key={JSON.stringify([aiSessionLive.id, selectedShare?.permissions])}
+          id={aiSessionLive.id}
+          session={liveName(aiSessionLive.id)}
+          share={selectedShare}
+          onClose={() => setAiSession(null)}
+          onError={error}
+        />
+      )}
+      {ai.approvals[0] && (
+        <AiApproval
+          key={ai.approvals[0].request}
+          approval={ai.approvals[0]}
+          session={liveName(ai.approvals[0].id)}
+          waiting={ai.approvals.length - 1}
+          onError={error}
         />
       )}
       {trust?.meta?.trust && (

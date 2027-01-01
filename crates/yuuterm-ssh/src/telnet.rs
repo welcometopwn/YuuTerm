@@ -349,6 +349,8 @@ pub(crate) async fn run(
                 Some(Command::FolderSizes{reply,..})=>{let _=reply.send(Err("Folder sizes require SSH".into()));},
                 Some(Command::CancelFolderSizes)=>{},
                 Some(Command::Break(reply))=>{let _=reply.send(Err("Break requires SERIAL".into()));},
+                Some(Command::AdminFiles{reply,..})=>{let _=reply.send(Err("Administrator mode requires SSH".into()));}
+                Some(Command::Assist{reply,..})=>{let _=reply.send(Err("AI access requires SSH".into()));}
                 None=>break,
             }
         }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   MAX_GATEWAYS,
   brokenGateways,
+  choiceLabels,
   gatewayDependents,
   gatewayPath,
   importGatewayNote,
@@ -157,4 +158,39 @@ test("the proxy precedes SSH gateways or connects directly to the target", () =>
   assert.equal(viaLabel(p, []), "via edge");
   p.gateways = [manual("jump")];
   assert.equal(gatewayPath(p, []), "This PC → edge:1080 → jump → host1:22");
+});
+
+test("saved gateways with the same name stay distinguishable", () => {
+  const pve = (id: number, group?: string) =>
+    profile(id, { name: "pve", group });
+  assert.deepEqual(
+    choiceLabels([pve(1), pve(2, " Flyback "), pve(3, "Home"), pve(4, "Home")]),
+    [
+      "pve",
+      "Flyback - pve",
+      "Home - pve (admin@host3:22)",
+      "Home - pve (admin@host4:22)",
+    ],
+  );
+  const target = profile(5, {
+    gateways: [{ kind: "Saved", profile_id: 2 }],
+  });
+  assert.equal(
+    gatewayPath(target, [target, pve(2, "Flyback")]),
+    "This PC → Flyback - pve → host5:22",
+  );
+});
+
+test("Session VPN preview uses the display name and hides the vault identifier", () => {
+  const p = profile(1, {
+    proxy: {
+      kind: "Vpn",
+      host: "Lab.0123456789abcdef0123456789abcdef",
+      port: 0,
+      authenticate: false,
+    },
+  });
+  assert.equal(gatewayPath(p, []), "This PC → VPN · Lab → host1:22");
+  assert.equal(viaLabel(p, []), "VPN · Lab");
+  assert.equal(importGatewayNote(p), "Local VPN: Lab");
 });

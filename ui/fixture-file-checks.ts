@@ -49,6 +49,59 @@ export async function checkFileWorkflow(
         "2023-11-14T22:13:20.000Z"
     );
   }, "File columns display real SFTP size, last-modified time and resolved owner/group names");
+  const grouped = (wide: boolean) => {
+    const rect = (name: string) =>
+      document
+        .querySelector<HTMLElement>(`.file-controls [aria-label="${name}"]`)!
+        .getBoundingClientRect();
+    const row = (names: string[]) =>
+      names.every(
+        (name, i) =>
+          !i ||
+          (rect(name).top === rect(names[0]).top &&
+            rect(name).left >= rect(names[i - 1]).right),
+      );
+    const tools = rect("Upload file");
+    const address = rect("Parent directory");
+    return (
+      row(["Parent directory", "Remote path", "Refresh files"]) &&
+      (!wide ||
+        Math.abs(
+          rect("Widen file browser").right - rect("Refresh files").right,
+        ) <= 1) &&
+      row([
+        "Upload file",
+        "Download selected files",
+        "New directory",
+        "New file",
+        "Delete selected items",
+        "Follow shell directory",
+        "Files as administrator",
+        "Widen file browser",
+      ]) &&
+      (wide ? tools.bottom <= address.top : tools.top >= address.bottom)
+    );
+  };
+  await until(
+    () => grouped(false),
+    "Narrow sidebar keeps navigation beside the path and every tool in one row",
+  );
+  await pause(250);
+  await invoke("capture_still", { name: "file-toolbar-narrow" });
+  await pause(1000);
+  const step = (key: string) =>
+    document
+      .querySelector('[aria-label="Resize sidebar"]')!
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+  step("ArrowRight");
+  await until(
+    () =>
+      document.querySelector(".sidebar")!.getBoundingClientRect().width === 268,
+    "Sidebar has its own narrow width before widening",
+  );
+  const narrowWidth = 268;
   document
     .querySelector<HTMLButtonElement>('[aria-label="Widen file browser"]')!
     .click();
@@ -57,6 +110,13 @@ export async function checkFileWorkflow(
       document.querySelector(".sidebar")!.getBoundingClientRect().width >= 576,
     "File browser can widen to show all detail columns together",
   );
+  await until(
+    () => grouped(true),
+    "Wide sidebar aligns file controls in one row",
+  );
+  await pause(250);
+  await invoke("capture_still", { name: "file-toolbar-wide" });
+  await pause(1200);
   const separator = document.querySelector<HTMLElement>(
     '[aria-label="Resize sidebar"]',
   )!;
@@ -75,6 +135,22 @@ export async function checkFileWorkflow(
       document.querySelector(".sidebar")!.getBoundingClientRect().width ===
       widthBefore + 20,
     "Sidebar separator resizes the actual grid without reconnecting",
+  );
+  const sidebarWidth = () =>
+    document.querySelector(".sidebar")!.getBoundingClientRect().width;
+  const widen = () =>
+    document
+      .querySelector<HTMLButtonElement>('[aria-label="Widen file browser"]')!
+      .click();
+  widen();
+  await until(
+    () => sidebarWidth() === narrowWidth,
+    "Narrowing the file browser returns to the previous sidebar width",
+  );
+  widen();
+  await until(
+    () => sidebarWidth() === widthBefore + 20,
+    "Widening the file browser returns to the previous wide width",
   );
   if (
     row("read me.txt").querySelector(".file-owner")?.getAttribute("title") !==
@@ -534,7 +610,21 @@ export async function checkFileWorkflow(
   );
   const backupsBefore = await probe(edit.id, "backups");
   for (const text of ["live refresh one", "live refresh number two"]) {
-    await probe(edit.id, "remote-change", text);
+    // The local replacement becomes visible before the refresh releases SFTP.
+    // Wait only for this fixture's next simulated server edit to acquire it.
+    await until(async () => {
+      try {
+        await probe(edit.id, "remote-change", text);
+        return true;
+      } catch (error) {
+        if (
+          String(error) ===
+          "A file operation is already running for this connection"
+        )
+          return false;
+        throw error;
+      }
+    }, "The previous refresh releases the connection for the next fixture edit");
     await until(
       async () => (await probe(edit.id, "local-read")) === text,
       `Live refresh loads "${text}" without a prompt`,

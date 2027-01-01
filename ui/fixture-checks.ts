@@ -98,9 +98,9 @@ export async function checkTelnetFixture(
     checks.push("TELNET never asks for an SSH host key");
     document
       .querySelector<HTMLButtonElement>(
-        'button[aria-label="Show remote files"]',
-      )!
-      .click();
+        'button[aria-label="Show remote files"][aria-pressed="false"]',
+      )
+      ?.click();
     await until(
       () =>
         !!Array.from(document.querySelectorAll(".side-empty")).find((e) =>
@@ -161,8 +161,9 @@ export async function checkFixture(ids: number[]) {
   async function until(
     predicate: () => boolean | Promise<boolean>,
     label: string,
+    timeout = 6000,
   ) {
-    const end = Date.now() + 6000;
+    const end = Date.now() + timeout;
     while (Date.now() < end) {
       if (await predicate()) {
         checks.push(label);
@@ -251,6 +252,13 @@ export async function checkFixture(ids: number[]) {
     if (scope === "restart-prepare" || scope === "restart-restore") {
       const { checkRestart } = await import("./fixture-restart-checks");
       await checkRestart(ids, until, checks, scope === "restart-prepare");
+      await invoke("capture_report", { checks, passed: true });
+      document.documentElement.dataset.fixtureChecks = "passed";
+      return;
+    }
+    if (scope === "ai") {
+      const { checkAiAccess } = await import("./fixture-ai-checks");
+      await checkAiAccess(until, checks);
       await invoke("capture_report", { checks, passed: true });
       document.documentElement.dataset.fixtureChecks = "passed";
       return;
@@ -394,7 +402,13 @@ export async function checkFixture(ids: number[]) {
       const { checkTransfer, checkSync } =
         await import("./fixture-transfer-checks");
       await checkTransfer(ids, until, checks);
-      await checkSync(ids, until);
+      // Two real encrypted peer files make several Argon2 calls per step.
+      // Keep the host deadline and allow for unoptimized debug builds.
+      await checkSync(
+        ids,
+        (predicate, name) => until(predicate, name, 15000),
+        checks,
+      );
       await invoke("capture_report", { checks, passed: true });
       document.documentElement.dataset.fixtureChecks = "passed";
       return;
@@ -2069,6 +2083,30 @@ async function checkSessionTabs(
       document.getElementById("session-panel-connection")?.hidden === true,
     "Session tabs support keyboard focus and hide inactive panels",
   );
+  document.getElementById("session-tab-gateway")!.click();
+  await pause();
+  const gatewayButton = (name: string) =>
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>(".gateway-settings button"),
+    ).find((b) => (b.ariaLabel ?? b.textContent?.trim()) === name)!;
+  gatewayButton("Add gateway").click();
+  await until(
+    () => !!document.querySelector(".gateway-row > small"),
+    "A saved session can be added as gateway",
+  );
+  const box = (selector: string) =>
+    document.querySelector(selector)!.getBoundingClientRect();
+  if (
+    gatewayButton("Add gateway").getBoundingClientRect().top -
+      box(".gateway-row").bottom <
+      10 ||
+    box(".gateway-row > small").top -
+      box('[aria-label="Gateway 1 saved session"]').bottom <
+      6
+  )
+    throw new Error("The gateway settings are squeezed together");
+  gatewayButton("Remove gateway 1").click();
+  await pause();
   choose("18");
   await pause();
   document.getElementById("session-tab-connection")!.click();

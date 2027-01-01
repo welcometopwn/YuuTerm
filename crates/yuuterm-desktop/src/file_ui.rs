@@ -9,6 +9,7 @@ use tauri::{State, WebviewWindow};
 use tokio_util::sync::CancellationToken;
 use yuuterm_core::config::FileEditor;
 use yuuterm_ssh::files::{FileAction, FileClient, FileResult, validate_name};
+pub(crate) mod drag_out;
 pub(crate) mod recovery;
 pub(crate) mod transfers;
 
@@ -303,18 +304,38 @@ impl Drop for Lease {
         }
     }
 }
+fn active_session(
+    sessions: &std::collections::BTreeMap<u64, crate::Session>,
+    id: u64,
+) -> Result<&crate::Session, String> {
+    let session = sessions
+        .get(&id)
+        .ok_or("Original connection no longer exists")?;
+    let snapshot = session.live.snapshot();
+    if !snapshot.connected || snapshot.finished {
+        return Err("Original connection is not active".into());
+    }
+    Ok(session)
+}
 fn begin(state: &Backend, id: u64) -> Result<(FileClient, Lease), String> {
     begin_job(state, id, None)
 }
 fn begin_job(state: &Backend, id: u64, key: Option<u64>) -> Result<(FileClient, Lease), String> {
     let sessions = lock(&state.sessions)?;
-    let session = sessions
-        .get(&id)
-        .ok_or("Original connection no longer exists")?;
-    if !session.live.snapshot().connected || session.live.snapshot().finished {
-        return Err("Original connection is not active".into());
-    }
-    let mut busy = lock(&session.file_busy)?;
+    let session = active_session(&sessions, id)?;
+    lease(session, &session.file_busy, key)
+}
+fn begin_delete(state: &Backend, id: u64) -> Result<(FileClient, Lease), String> {
+    let sessions = lock(&state.sessions)?;
+    let session = active_session(&sessions, id)?;
+    lease(session, &session.delete_busy, None)
+}
+fn lease(
+    session: &crate::Session,
+    slot: &Arc<Mutex<Option<ActiveFile>>>,
+    key: Option<u64>,
+) -> Result<(FileClient, Lease), String> {
+    let mut busy = lock(slot)?;
     if busy.is_some() {
         return Err("A file operation is already running for this connection".into());
     }
@@ -326,7 +347,7 @@ fn begin_job(state: &Backend, id: u64, key: Option<u64>) -> Result<(FileClient, 
     Ok((
         session.live.files(),
         Lease {
-            busy: session.file_busy.clone(),
+            busy: slot.clone(),
             cancel,
         },
     ))
@@ -334,6 +355,7 @@ fn begin_job(state: &Backend, id: u64, key: Option<u64>) -> Result<(FileClient, 
 #[tauri::command]
 pub(super) fn file_cancel(
     key: Option<u64>,
+    deleting: Option<bool>,
     window: WebviewWindow,
     state: State<Backend>,
     id: u64,
@@ -343,10 +365,81 @@ pub(super) fn file_cancel(
     let session = sessions
         .get(&id)
         .ok_or("Original connection no longer exists")?;
-    if let Some(active) = lock(&session.file_busy)?.as_ref().filter(|a| a.key == key) {
+    let slot = if deleting.unwrap_or(false) {
+        &session.delete_busy
+    } else {
+        &session.file_busy
+    };
+    if let Some(active) = lock(slot)?.as_ref().filter(|a| a.key == key) {
         active.cancel.cancel();
     }
     Ok(())
+}
+#[tauri::command]
+pub(super) async fn files_admin(
+    window: WebviewWindow,
+    state: State<'_, Backend>,
+    id: u64,
+    enable: bool,
+) -> Result<bool, String> {
+    use crate::credentials::{ask, dialog::Kind};
+    use yuuterm_ssh::admin::{Access, Method};
+    main_only(&window)?;
+    let mut root = false;
+    let mut notice = String::new();
+    loop {
+        let access = if enable {
+            let endpoint = active_session(&*lock(&state.sessions)?, id)?
+                .live
+                .snapshot()
+                .endpoint
+                .clone();
+            let Some(answer) = ask(
+                &window,
+                "Files as administrator".into(),
+                format!(
+                    "{endpoint}\nFile actions run as root until you turn this off or disconnect."
+                ),
+                Kind::Admin(root),
+                false,
+                notice,
+            )
+            .await?
+            else {
+                return Ok(false);
+            };
+            root = answer.root;
+            Some(Access::new(
+                if root { Method::Su } else { Method::Sudo },
+                zeroize::Zeroizing::new(answer.secret.expose_for_authentication().to_owned()),
+            )?)
+        } else {
+            None
+        };
+        match switch_admin(&state, id, access).await {
+            Ok(()) => return Ok(true),
+            Err(error) if enable && error.contains("Wrong password") => {
+                notice = "Wrong password. Try again.".into()
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn switch_admin(
+    state: &Backend,
+    id: u64,
+    access: Option<yuuterm_ssh::admin::Access>,
+) -> Result<(), String> {
+    let (_client, _lease) = begin(state, id)?;
+    let (reply, received) = tokio::sync::oneshot::channel();
+    active_session(&*lock(&state.sessions)?, id)?
+        .live
+        .send(yuuterm_ssh::Command::AdminFiles { access, reply })?;
+    tokio::time::timeout(std::time::Duration::from_secs(60), received)
+        .await
+        .map_err(|_| "The server did not answer in time")?
+        .map_err(|_| "The file service did not start; reconnect to use files again")?
 }
 #[tauri::command]
 pub(super) async fn file_action(
@@ -356,7 +449,11 @@ pub(super) async fn file_action(
     action: Action,
 ) -> Result<FileResult, String> {
     main_only(&window)?;
-    let (client, lease) = begin(&state, id)?;
+    let (client, lease) = if matches!(&action, Action::Delete { .. }) {
+        begin_delete(&state, id)?
+    } else {
+        begin(&state, id)?
+    };
     let action = match action {
         Action::Mkdir { path, name } => {
             validate_name(&name).map_err(|e| e.to_string())?;

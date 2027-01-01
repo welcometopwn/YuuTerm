@@ -511,7 +511,6 @@ export function asRoot(probe?: Probe): Probe | undefined {
   return probe && { ...probe, uid: 0 };
 }
 
-/** The built-in categories and commands in their default order. */
 export function defaultLayout(catalog = SSH_CATALOG): CommandCategory[] {
   return catalog.categories.map((name) => ({
     name,
@@ -701,7 +700,6 @@ export function unavailable(command: SshCommand, probe?: Probe) {
   return command.unavailable?.(probe) ?? null;
 }
 
-/** Text typed into the terminal; throws on invalid input. */
 export function commandText(command: SshCommand, context: Context) {
   if (command.param) {
     const problem = validate(command.param, context.value ?? "");
@@ -724,7 +722,6 @@ export function matches(command: SshCommand, query: string) {
     .includes(q);
 }
 
-/** Human-readable size from KiB (du/df units). */
 export function formatKib(kib: number) {
   const units = ["KiB", "MiB", "GiB", "TiB", "PiB"];
   let size = kib,
@@ -736,12 +733,10 @@ export function formatKib(kib: number) {
   return `${size >= 100 || unit === 0 ? Math.round(size) : size.toFixed(1)} ${units[unit]}`;
 }
 
-/** Joins a child name to an absolute directory path. */
 export function childPath(directory: string, name: string) {
   return directory.endsWith("/") ? directory + name : `${directory}/${name}`;
 }
 
-/** Parent of an absolute path; `/` stays `/`. */
 export function parentPath(path: string) {
   const trimmed = path.replace(/\/+$/, "");
   const index = trimmed.lastIndexOf("/");

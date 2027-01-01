@@ -1,17 +1,20 @@
 param(
-    [ValidateSet('all', 'session', 'files', 'file-navigation', 'editor', 'recovery', 'filemenus', 'history', 'logging', 'transfer', 'splits', 'workspaces', 'pollwait', 'icons', 'about', 'commands', 'changelog', 'settings-layout', 'session-layout', 'popout', 'qol', 'clipboard')]
+    [ValidateSet('all', 'session', 'files', 'file-navigation', 'editor', 'recovery', 'filemenus', 'history', 'logging', 'transfer', 'splits', 'workspaces', 'pollwait', 'icons', 'about', 'commands', 'changelog', 'settings-layout', 'session-layout', 'popout', 'qol', 'clipboard', 'ai')]
     [string]$Scope = 'logging',
     [switch]$SkipBuild,
+    [switch]$CheckSignInMonitors,
     [switch]$MobaImport,
     [ValidateSet('RoyalTS.csv','mRemoteNG.xml','MobaXterm.ini')]
     [string]$ImportFixture,
     [string]$BinaryPath
 )
 $ErrorActionPreference = 'Stop'
+if ($CheckSignInMonitors -and $Scope -ne 'qol') { throw 'Monitor checks require the qol scope' }
 $root = Split-Path $PSScriptRoot -Parent
 $folder = Join-Path $root ('target/' + $Scope + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $app = $null
 $second = $null
+$client = $null
 $fixture = $null
 $savedPath = $env:PATH
 $names = @('YUUTERM_FIXTURE_LINKS', 'YUUTERM_FIXTURE_NAVIGATION', 'YUUTERM_CAPTURE_SCOPE', 'YUUTERM_CAPTURE_PROFILE', 'YUUTERM_CAPTURE', 'YUUTERM_CAPTURE_REPORT', 'YUUTERM_CAPTURE_EXTERNAL_IMPORT', 'APPDATA', 'LOCALAPPDATA', 'WEBVIEW2_USER_DATA_FOLDER')
@@ -48,6 +51,13 @@ try {
         Start-Sleep -Milliseconds 100
     }
     if (-not (Test-Path (Join-Path $folder 'profile.json'))) { throw 'Fixture profile deadline exceeded' }
+    if ($Scope -eq 'qol') {
+        . "$PSScriptRoot/SignInFixture.ps1"
+        $answered = 0
+        $seen = [Collections.Generic.HashSet[int]]::new()
+        & ssh-keygen -q -t ed25519 -N 'fixture' -C 'fixture' -f (Join-Path $folder 'encrypted-key')
+        if ($LASTEXITCODE -ne 0) { throw 'Encrypted fixture key was not created' }
+    }
     if ($Scope -eq 'logging') {
         $custom = Join-Path $folder 'custom/custom.log'
         New-Item -ItemType Directory -Path (Split-Path $custom -Parent) | Out-Null
@@ -65,10 +75,61 @@ try {
     $env:APPDATA = Join-Path $folder 'AppData'; $env:LOCALAPPDATA = Join-Path $folder 'LocalAppData'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $folder 'WebView'
     $app = Start-Process (Join-Path $folder 'app.exe') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $folder 'app.err')
+    if ($Scope -eq 'ai') {
+        $client = Start-Process node -ArgumentList ('"{0}" "{1}" "{2}"' -f (Join-Path $root 'scripts/test-mcp-client.mjs'), (Join-Path $folder 'LocalAppData/YuuTerm/mcp/yuuterm-mcp.exe'), (Join-Path $folder 'client.json')) -WindowStyle Hidden -PassThru
+    }
     # Windows PowerShell 5 needs the process handle cached before exit to retain ExitCode.
     $null = $app.Handle
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    $peerDelivered = $false
     while (-not $app.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+        if ($Scope -eq 'transfer' -and !$peerDelivered -and (Test-Path -LiteralPath (Join-Path $folder 'sync-automatic.png'))) {
+            $name = 'yuuterm-0000000000000001.ytsync'
+            Copy-Item -LiteralPath (Join-Path $folder "sync-peer/$name") -Destination (Join-Path $folder "sync-folder/$name") -Force
+            $peerDelivered = $true
+        }
+        if ($Scope -eq 'qol') {
+            foreach ($dialog in @(Get-SignInFixtureDialog $app.Id)) {
+                $handle = $dialog.Current.NativeWindowHandle
+                if (!$seen.Add($handle)) { continue }
+                $items = $dialog.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+                $labels = @($items | ForEach-Object { $_.Current.Name })
+                if ($answered -lt 2) {
+                    if ($labels -notcontains 'Files as administrator') { throw 'Expected administrator sign-in' }
+                    if ($answered -eq 0) {
+                        Save-FixtureWindow $handle (Join-Path $folder 'admin-sign-in.png')
+                        Submit-SignInFixture $dialog $app.Id '' 'wrong'
+                    } else {
+                        if ($labels -notcontains 'Wrong password. Try again.') { throw 'Missing administrator retry' }
+                        Submit-SignInFixture $dialog $app.Id '' 'admin-fixture'
+                    }
+                } else {
+                    if ($labels -notcontains 'Passphrase for encrypted-key') { throw 'Missing key name' }
+                    switch ($answered) {
+                        2 {
+                            Save-FixtureWindow $handle (Join-Path $folder 'key-passphrase.png')
+                            if ($CheckSignInMonitors) {
+                                @(Test-SignInMonitors $handle $app.Id) | ConvertTo-Json -AsArray |
+                                    Set-Content (Join-Path $folder 'sign-in-monitors.json')
+                            }
+                            Submit-SignInFixture $dialog $app.Id '' 'wrong'
+                        }
+                        3 {
+                            if ($labels -notcontains 'Wrong passphrase. Try again.') { throw 'Missing passphrase retry' }
+                            Submit-SignInFixture $dialog $app.Id '' 'fixture'
+                        }
+                        4 { Submit-SignInFixture $dialog $app.Id -Cancel }
+                        5 {
+                            if (!($labels -match 'Gateway 1: 127\.0\.0\.1')) { throw 'Missing gateway name' }
+                            Save-FixtureWindow $handle (Join-Path $folder 'gateway-passphrase.png')
+                            Submit-SignInFixture $dialog $app.Id '' 'fixture'
+                        }
+                        default { throw 'Unexpected additional key prompt' }
+                    }
+                }
+                $answered++
+            }
+        }
         if ($Scope -eq 'workspaces' -and !$second) {
             $path = Join-Path $folder 'YuuTerm - Fixture pair.lnk'
             if (Test-Path -LiteralPath $path) {
@@ -110,16 +171,40 @@ try {
             ConvertTo-Json | Set-Content (Join-Path $folder 'log-content-checks.json') -Encoding utf8
     }
     if ($Scope -eq 'qol') {
+        if ($answered -ne 6) { throw 'Expected six native credential prompts' }
+        $palettes = Get-Content (Join-Path $root 'ui/chrome-colors.json') -Raw | ConvertFrom-Json
+        $prompts = @{ 'admin-sign-in.png' = 'catppuccin-mocha'; 'key-passphrase.png' = 'nord'; 'gateway-passphrase.png' = 'nord' }
+        foreach ($file in $prompts.Keys) {
+            $theme = $prompts[$file]
+            $image = [Drawing.Bitmap]::new((Join-Path $folder $file))
+            try {
+                $expected = [Drawing.ColorTranslator]::FromHtml($palettes.$theme.chrome)
+                if ($image.GetPixel(4,4).ToArgb() -ne $expected.ToArgb()) {
+                    throw "Expected $file to use the $theme dialog background"
+                }
+            } finally { $image.Dispose() }
+        }
         # The whole-tree batch must hold real files but no link entries.
         $tree = Get-ChildItem (Join-Path $folder 'downloads') -Directory -Filter 'YuuTerm-download-*' |
             ForEach-Object { Join-Path $_.FullName 'fixture' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
         if (-not $tree) { throw 'Directory download did not create the fixture tree' }
+        if (-not (Test-Path -LiteralPath (Join-Path $folder 'downloads/qol-a.txt'))) { throw 'Selected files were not saved directly in the chosen folder' }
+        $expected = @(Get-ChildItem -LiteralPath (Join-Path $tree 'logs') -Recurse -Name | Sort-Object) -join '|'
+        $dragged = Join-Path $folder 'dragged/logs'
+        if (-not (Test-Path -LiteralPath $dragged)) { throw 'The Windows shell did not receive the dragged folder' }
+        if ((@(Get-ChildItem -LiteralPath $dragged -Recurse -Name | Sort-Object) -join '|') -ne $expected) { throw 'The dragged folder is incomplete' }
         if (-not (Test-Path -LiteralPath (Join-Path $tree 'read me.txt'))) { throw 'Directory download missed a regular file' }
         foreach ($link in 'broken-link', 'cycle-link', 'dir-link', 'file-link') {
             if (Test-Path -LiteralPath (Join-Path $tree $link)) { throw "Directory download followed or copied $link" }
         }
     }
     $count = $report.checks.Count
+    if ($Scope -eq 'ai') {
+        if (-not $client.WaitForExit(10000)) { throw 'The MCP client did not finish' }
+        $answers = Get-Content (Join-Path $folder 'client.json') -Raw | ConvertFrom-Json
+        if (-not $answers.passed) { throw ('MCP client: ' + $answers.error) }
+        $count += $answers.checks.Count
+    }
     if ($Scope -eq 'workspaces') {
         if (!$second) { throw 'Shortcut activation was not exercised' }
         $env:YUUTERM_CAPTURE_SCOPE = 'workspaces-restart'
@@ -134,7 +219,7 @@ try {
     [pscustomobject]@{ Passed = $true; Checks = $count; Folder = $folder }
 }
 finally {
-    foreach ($process in @($second, $app, $fixture)) {
+    foreach ($process in @($second, $client, $app, $fixture)) {
         if ($process -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
     }
     # Exact generated files only; reports, profiles and staged/recovery work stay.

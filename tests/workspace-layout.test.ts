@@ -6,6 +6,7 @@ import {
   readWorkspaceLayout,
   moveFileColumn,
   layoutStorageKey,
+  toggleSidebarWidth,
   defaultSplitRatios,
   normalizeSplitRatios,
   splitBounds,
@@ -178,4 +179,21 @@ test("clampSplit bounds rendering and input values for the given size", () => {
         assert.ok((1 - clamped) * size >= 240 - 1e-9);
       }
     }
+});
+
+test("the widen button returns to the width the sidebar had before", () => {
+  const start = { ...defaultWorkspaceLayout(), sidebarWidth: 430 };
+  const wide = { ...start, ...toggleSidebarWidth(start) };
+  assert.equal(wide.sidebarWidth, 740);
+  const dragged = normalizeWorkspaceLayout({ ...wide, sidebarWidth: 900 });
+  const narrow = { ...dragged, ...toggleSidebarWidth(dragged) };
+  assert.equal(narrow.sidebarWidth, 430);
+  assert.equal(toggleSidebarWidth(narrow).sidebarWidth, 900);
+  const invalid = normalizeWorkspaceLayout({
+    ...start,
+    sidebarNarrowWidth: 900,
+    sidebarWideWidth: 10,
+  });
+  assert.equal(invalid.sidebarNarrowWidth, 248);
+  assert.equal(invalid.sidebarWideWidth, 740);
 });

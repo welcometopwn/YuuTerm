@@ -207,17 +207,12 @@ pub fn capture_backup_import(window: WebviewWindow, state: State<Backend>) -> Re
 pub(crate) static BACKUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(crate) struct Prompts {
-    label: &'static str,
     open: (&'static str, &'static str),
     create: (&'static str, &'static str),
     confirm: (&'static str, &'static str),
 }
 const BACKUP_PROMPTS: Prompts = Prompts {
-    label: "YuuTerm backup",
-    open: (
-        "Open YuuTerm backup",
-        "Enter the backup passphrase in the password field. The user name is ignored.",
-    ),
+    open: ("Open YuuTerm backup", "Enter the backup passphrase."),
     create: (
         "Export sessions and saved passwords",
         "Choose a new backup passphrase of at least 12 characters. Do not enter your Windows password.",
@@ -228,10 +223,9 @@ const BACKUP_PROMPTS: Prompts = Prompts {
     ),
 };
 pub(crate) const SYNC_PROMPTS: Prompts = Prompts {
-    label: "YuuTerm sync",
     open: (
         "Join YuuTerm sync",
-        "Enter the sync passphrase from your other PC in the password field. The user name is ignored.",
+        "Enter the sync passphrase from your other PC.",
     ),
     create: (
         "Set up YuuTerm sync",
@@ -280,13 +274,15 @@ pub(crate) async fn passphrase(
     window
         .run_on_main_thread(move || {
             let result = request_passphrase(prompts, creating, |caption, message| {
-                credentials::prompt_once(
-                    windows::Win32::Foundation::HWND(parent as *mut _),
+                credentials::dialog::Dialog {
                     caption,
                     message,
-                    prompts.label,
-                    false,
-                )
+                    username: "",
+                    kind: credentials::dialog::Kind::Passphrase,
+                    remember: false,
+                    notice: "",
+                }
+                .show(windows::Win32::Foundation::HWND(parent as *mut _))
                 .map(|result| result.map(|p| p.secret))
             });
             let _ = send.send(result);
@@ -444,6 +440,7 @@ fn restore_base(
     }
     let mut base = settings.ok_or("This backup has no settings")?.clone();
     base.profiles = current.profiles.clone();
+    base.behavior.ai_access = current.behavior.ai_access;
     base.validate()?;
     Ok(base)
 }
@@ -486,6 +483,7 @@ pub async fn profiles_import_apply(
             }
             candidate
         };
+        credentials::dialog::apply_theme(&candidate);
         c.prefs = candidate.clone();
         *pending = None;
         Ok(candidate)
@@ -521,10 +519,12 @@ mod tests {
         });
         let mut incoming = Preferences::fresh();
         incoming.font_size = 22.;
+        incoming.behavior.ai_access = true;
         let keep = restore_base(&local, Some(&incoming), false, false).unwrap();
         assert_eq!(keep.font_size, local.font_size);
         let replace = restore_base(&local, Some(&incoming), true, true).unwrap();
         assert_eq!(replace.font_size, 22.);
+        assert!(!replace.behavior.ai_access);
         assert_eq!(replace.profiles[0].name, "Test");
         assert!(restore_base(&local, None, true, false).is_err());
         assert!(restore_base(&local, Some(&incoming), false, true).is_err());

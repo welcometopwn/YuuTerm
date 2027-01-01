@@ -8,7 +8,7 @@ import {
   type MouseEvent,
   type SetStateAction,
 } from "react";
-import { Pin, X } from "lucide-react";
+import { Bot, Pin, X } from "lucide-react";
 import { SessionIcon } from "./SessionIcon";
 import { attentionLabel, type Attention } from "./command-watch";
 import { moveTab, pinnedFirst, tabDropSlot } from "./tab-order";
@@ -19,6 +19,7 @@ type Props = {
   flash: Behavior["tab_flash"];
   open: number[];
   pinned: ReadonlySet<number>;
+  shared: ReadonlySet<number>;
   profiles: ReadonlyMap<number, Profile>;
   activeId: number | null;
   attention: Record<number, { kind: Attention; pulse: number }>;
@@ -32,6 +33,7 @@ export function TabStrip({
   flash,
   open,
   pinned,
+  shared,
   profiles,
   activeId,
   attention,
@@ -210,6 +212,14 @@ export function TabStrip({
                 {p.tab?.pinned && <Pin size={12} aria-label="Pinned" />}
                 <SessionIcon icon={p.icon} size={13} />
                 {p.name}
+                {shared.has(id) && (
+                  <Bot
+                    className="tab-ai"
+                    size={13}
+                    role="img"
+                    aria-label="Shared with AI tools"
+                  />
+                )}
                 {attention[id] && (
                   <span
                     key={attention[id].pulse}

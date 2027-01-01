@@ -1,5 +1,10 @@
+// The shared integration fixture refers to the engine by its public crate name.
+#[cfg(test)]
+extern crate self as yuuterm_ssh;
 #[cfg(windows)]
+pub mod admin;
 mod agent_pipe;
+pub mod assist;
 pub mod files;
 pub mod hex;
 mod identity;
@@ -85,6 +90,7 @@ pub struct Snapshot {
     pub files: Arc<Vec<FileEntry>>,
     pub files_status: String,
     pub sftp_waiting: bool,
+    pub files_admin: bool,
     pub connection_lost: bool,
     pub transfer: Option<TransferProgress>,
 }
@@ -120,6 +126,15 @@ pub enum Command {
         reply: oneshot::Sender<Result<tools::FolderSizes, String>>,
     },
     CancelFolderSizes,
+    Assist {
+        request: assist::Request,
+        cancel: CancellationToken,
+        reply: oneshot::Sender<Result<assist::Reply, String>>,
+    },
+    AdminFiles {
+        access: Option<admin::Access>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
 }
 
 pub struct LiveSession {
@@ -168,6 +183,9 @@ impl LiveSession {
         if matches!(&command, Command::FolderSizes { path, .. } if tools::validate_path(path).is_err())
         {
             return Err("Invalid folder path.");
+        }
+        if let Command::Assist { request, .. } = &command {
+            request.validate()?;
         }
         self.tx
             .try_send(command)
@@ -218,6 +236,7 @@ pub struct ProxyCredentials {
 pub struct Route {
     pub hops: Vec<Hop>,
     pub proxy_credentials: Option<ProxyCredentials>,
+    pub vpn: Option<vpn::Config>,
 }
 
 impl From<Vec<Hop>> for Route {
@@ -230,6 +249,7 @@ impl From<Vec<Hop>> for Route {
 }
 
 mod proxy;
+pub mod vpn;
 
 pub struct Engine {
     runtime: Option<tokio::runtime::Runtime>,
@@ -381,6 +401,14 @@ impl Engine {
         ),
     ) -> anyhow::Result<LiveSession> {
         profile.validate().map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            profile
+                .proxy
+                .as_ref()
+                .is_some_and(|p| p.kind == yuuterm_core::ProxyKind::Vpn)
+                == route.vpn.is_some(),
+            "Missing or unexpected local VPN"
+        );
         let hops = &route.hops;
         anyhow::ensure!(
             profile.proxy.as_ref().is_some_and(|p| p.authenticate)
@@ -407,8 +435,8 @@ impl Engine {
             anyhow::ensure!(
                 hop.password.as_ref().is_none_or(|p| p.len() <= 16 * 1024)
                     && (hop.password.is_none()
-                        || hop.gateway.auth == yuuterm_core::SshAuth::Password),
-                "Gateway password requires password authentication within 16 KiB"
+                        || hop.gateway.auth != yuuterm_core::SshAuth::WindowsAgent),
+                "Gateway password requires password or key-file authentication within 16 KiB"
             );
         }
         anyhow::ensure!(
@@ -424,8 +452,9 @@ impl Engine {
             "SSH password exceeds the 16 KiB limit"
         );
         anyhow::ensure!(
-            password.is_none() || (is_ssh && profile.ssh.auth == yuuterm_core::SshAuth::Password),
-            "Runtime password requires SSH password authentication"
+            password.is_none()
+                || (is_ssh && profile.ssh.auth != yuuterm_core::SshAuth::WindowsAgent),
+            "Runtime password requires SSH password or key-file authentication"
         );
         let discover_x11 = is_ssh && profile.ssh.x11_forward && x11.is_none();
         let is_serial = profile.protocol == Protocol::Serial;
@@ -476,6 +505,7 @@ impl Engine {
             }
             .into(),
             sftp_waiting: false,
+            files_admin: false,
             connection_lost: false,
             transfer: None,
         });
@@ -553,6 +583,7 @@ impl Engine {
                         || error.is_some_and(|e| e.is::<ssh::PasswordRejected>());
                     s.connection_lost = error.is_some_and(|e| e.is::<ssh::ConnectionLost>());
                     s.sftp_waiting = false;
+                    s.files_admin = false;
                     s.status = match result {
                         Ok(()) => "Disconnected".into(),
                         Err(e) => format!("{e:#}"),

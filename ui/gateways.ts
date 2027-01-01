@@ -20,23 +20,53 @@ const referenced = (g: Gateway, profiles: Profile[]) =>
     ? profiles.find((p) => p.id === g.profile_id && !p.temporary)
     : undefined;
 
-/** A hop's display name: the saved session's name or the manual host. */
 export function gatewayName(g: Gateway, profiles: Profile[]): string {
   if (g.kind === "Manual") return g.host;
   return referenced(g, profiles)?.name ?? "missing session";
 }
 
+export function groupedName(p: Profile): string {
+  const group = p.group?.trim();
+  return group ? `${group} - ${p.name}` : p.name;
+}
+
+export function choiceLabels(choices: Profile[]): string[] {
+  const names = choices.map(groupedName);
+  return names.map((name, i) =>
+    names.indexOf(name) === names.lastIndexOf(name)
+      ? name
+      : `${name} (${choices[i].username ? `${choices[i].username}@` : ""}${choices[i].host}:${choices[i].port})`,
+  );
+}
+
+export function vpnLabel(id: string) {
+  return id.slice(0, id.lastIndexOf(".")) || "VPN";
+}
+
 export function gatewayPath(profile: Profile, profiles: Profile[]): string {
   return [
     "This PC",
-    ...(profile.proxy ? [`${profile.proxy.host}:${profile.proxy.port}`] : []),
-    ...(profile.gateways ?? []).map((g) => gatewayName(g, profiles)),
+    ...(profile.proxy?.kind === "Vpn"
+      ? ["VPN · " + vpnLabel(profile.proxy.host)]
+      : profile.proxy
+        ? [`${profile.proxy.host}:${profile.proxy.port}`]
+        : []),
+    ...(profile.gateways ?? []).map((g) => {
+      const source = referenced(g, profiles);
+      return source ? groupedName(source) : gatewayName(g, profiles);
+    }),
     `${profile.host}:${profile.port}`,
   ].join(" → ");
 }
 
 export function viaLabel(profile: Profile, profiles: Profile[]): string {
   const gateways = profile.gateways ?? [];
+  if (profile.proxy?.kind === "Vpn")
+    return (
+      "VPN · " +
+      vpnLabel(profile.proxy.host) +
+      (gateways.length ? " + " + gateways.length + " SSH" : "")
+    );
   if (profile.proxy)
     return gateways.length
       ? `via proxy + ${gateways.length} SSH`
@@ -69,7 +99,8 @@ export function importGatewayNote(profile: Profile): string {
   );
   const proxy = profile.proxy;
   const route = [];
-  if (proxy) {
+  if (proxy?.kind === "Vpn") route.push("Local VPN: " + vpnLabel(proxy.host));
+  else if (proxy) {
     const type = proxy.kind === "Socks5" ? "SOCKS5" : "HTTP CONNECT";
     route.push(
       `${type} proxy: ${proxy.host}:${proxy.port}${proxy.authenticate ? " (asks for credentials)" : ""}`,
@@ -102,7 +133,6 @@ export function savedChoices(profile: Profile, profiles: Profile[]): Profile[] {
 const authLabel = (auth: ManualGateway["auth"]) =>
   ({ WindowsAgent: "Agent", KeyFile: "Key file", Password: "Password" })[auth];
 
-/** "bastion · admin@bastion.example:22 · Agent" */
 export function savedSummary(p: Profile): string {
-  return `${p.name} · ${p.username ? `${p.username}@` : ""}${p.host}:${p.port} · ${authLabel(p.ssh.auth)}`;
+  return `${groupedName(p)} · ${p.username ? `${p.username}@` : ""}${p.host}:${p.port} · ${authLabel(p.ssh.auth)}`;
 }

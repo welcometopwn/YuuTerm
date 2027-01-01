@@ -89,8 +89,9 @@ export interface Profile {
   credential_id?: string;
   /** SSH gateways (jump hosts) in connection order; absent or empty is direct. */
   gateways?: Gateway[];
+  wireguard?: string;
   proxy?: {
-    kind: "Socks5" | "HttpConnect";
+    kind: "Socks5" | "HttpConnect" | "Vpn";
     host: string;
     port: number;
     authenticate: boolean;
@@ -157,6 +158,7 @@ export interface Behavior {
   auto_reconnect: boolean;
   file_editor: FileEditor;
   refresh_open_files: boolean;
+  ai_access: boolean;
   success_secs: number | null;
   info_secs: number | null;
   error_secs: number | null;
@@ -186,6 +188,7 @@ export const defaultBehavior: Behavior = {
   auto_reconnect: false,
   file_editor: "VsCode",
   refresh_open_files: false,
+  ai_access: false,
   success_secs: 5,
   info_secs: 10,
   error_secs: 30,
@@ -261,6 +264,7 @@ export interface Meta {
   password_rejected?: boolean;
   files_status: string;
   sftp_waiting?: boolean;
+  files_admin?: boolean;
   connection_lost?: boolean;
   files: FileEntry[] | null;
 }

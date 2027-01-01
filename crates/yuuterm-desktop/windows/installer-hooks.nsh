@@ -62,3 +62,12 @@ Var YuuTermRestartManagerResult
     Pop $0
   ${EndIf}
 !macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode <> 1
+    Delete "$LOCALAPPDATA\${PRODUCTNAME}\mcp\yuuterm-mcp.exe"
+    Delete "$LOCALAPPDATA\${PRODUCTNAME}\mcp\replaced-*.exe"
+    RMDir "$LOCALAPPDATA\${PRODUCTNAME}\mcp"
+    RMDir "$LOCALAPPDATA\${PRODUCTNAME}"
+  ${EndIf}
+!macroend

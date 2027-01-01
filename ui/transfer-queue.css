@@ -78,3 +78,21 @@
   grid-column: 1 / -1;
   overflow-wrap: anywhere;
 }
+.admin-offer {
+  font-size: 11px;
+  grid-column: 1 / -1;
+  justify-self: start;
+  margin: 4px 0 2px;
+}
+.admin-files {
+  align-items: center;
+  color: #dfb380;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 11px;
+  gap: 4px 8px;
+  padding: 2px 12px 4px;
+}
+.files-admin-toggle[aria-pressed="true"] {
+  color: #dfb380;
+}

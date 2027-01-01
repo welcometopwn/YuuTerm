@@ -33,6 +33,10 @@ fn stage(id: u64, entry: Staged) -> Result<u64, String> {
     Ok(token)
 }
 
+pub(super) fn stage_folder(id: u64, directory: PathBuf) -> Result<u64, String> {
+    stage(id, Staged::Folder(directory))
+}
+
 #[derive(Serialize)]
 pub(crate) struct QueuedUpload {
     token: u64,
@@ -54,15 +58,15 @@ fn queue_uploads(id: u64, paths: Vec<PathBuf>) -> Result<Picked, String> {
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_owned();
-        let regular = std::fs::symlink_metadata(&local)
+        let supported = std::fs::symlink_metadata(&local)
             .ok()
-            .filter(|m| m.is_file());
-        match regular {
+            .filter(|m| m.is_file() || m.is_dir());
+        match supported {
             Some(metadata) if !name.is_empty() && validate_name(&name).is_ok() => {
                 picked.uploads.push(QueuedUpload {
                     token: stage(id, Staged::Upload(local))?,
                     name,
-                    size: Some(metadata.len()),
+                    size: metadata.is_file().then_some(metadata.len()),
                 });
             }
             _ => picked.skipped.push(if name.is_empty() {
@@ -173,7 +177,7 @@ pub(crate) async fn transfer_pick_folder(
     } else {
         rfd::AsyncFileDialog::new()
             .set_parent(&window)
-            .set_title("Choose a folder — downloads use a new YuuTerm subfolder")
+            .set_title("Choose a download folder — existing files are never overwritten")
             .pick_folder()
             .await
             .map(|f| f.path().to_owned())
@@ -181,17 +185,13 @@ pub(crate) async fn transfer_pick_folder(
     let Some(folder) = folder else {
         return Ok(None);
     };
-    let directory = tempfile::Builder::new()
-        .prefix("YuuTerm-download-")
-        .tempdir_in(&folder)
-        .map_err(|e| e.to_string())?
-        .keep();
-    let label = directory
+    let label = folder
         .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .unwrap_or(folder.as_os_str())
+        .to_string_lossy()
+        .into_owned();
     Ok(Some(Folder {
-        token: stage(id, Staged::Folder(directory))?,
+        token: stage(id, Staged::Folder(folder))?,
         label,
     }))
 }
@@ -199,7 +199,11 @@ pub(crate) async fn transfer_pick_folder(
 /// Picks a free name in `directory`; retries never replace earlier output.
 fn free_child(directory: &Path, name: &str) -> Result<PathBuf, String> {
     let (stem, extension) = match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        Some((stem, ext))
+            if !stem.is_empty() && ext.contains(|c: char| c.is_ascii_alphabetic()) =>
+        {
+            (stem, format!(".{ext}"))
+        }
         _ => (name, String::new()),
     };
     (1..=100)
@@ -259,9 +263,12 @@ pub(crate) async fn transfer_run(
                     .and_then(|s| s.to_str())
                     .ok_or("Filename is not Unicode")?;
                 validate_name(name).map_err(|e| e.to_string())?;
-                FileAction::Upload {
-                    path: format!("{}/{name}", directory.trim_end_matches('/')),
-                    local: local.clone(),
+                let path = format!("{}/{name}", directory.trim_end_matches('/'));
+                let local = local.clone();
+                if local.is_dir() {
+                    FileAction::UploadTree { path, local }
+                } else {
+                    FileAction::Upload { path, local }
                 }
             }
             Job::Download { path, folder } => {
@@ -338,6 +345,11 @@ mod tests {
         assert_eq!(
             free_child(directory.path(), "a.txt").unwrap(),
             directory.path().join("a (2).txt")
+        );
+        std::fs::create_dir(directory.path().join("app-6.26.0")).unwrap();
+        assert_eq!(
+            free_child(directory.path(), "app-6.26.0").unwrap(),
+            directory.path().join("app-6.26.0 (2)")
         );
         std::fs::create_dir(directory.path().join("logs")).unwrap();
         assert_eq!(

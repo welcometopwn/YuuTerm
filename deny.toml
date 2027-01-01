@@ -25,8 +25,18 @@ ignore = true
 
 [[licenses.exceptions]]
 name = "epaint_default_fonts"
-version = "=0.37.0"
+version = "=0.38.1"
 allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+
+[[licenses.exceptions]]
+name = "smoltcp"
+version = "=0.14.0"
+allow = ["0BSD"]
+
+[[licenses.exceptions]]
+name = "managed"
+version = "=0.8.0"
+allow = ["0BSD"]
 
 [bans]
 multiple-versions = "allow"

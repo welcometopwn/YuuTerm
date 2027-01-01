@@ -474,3 +474,29 @@ async fn forward_limits_concurrent_channels_and_cancels_active_sockets() {
     }
     drop(peers);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn encrypted_gateway_keys_connect_with_their_passphrase_only() {
+    let lab = lab().await;
+    let locked = lab.key.with_file_name("locked-key");
+    PrivateKey::read_openssh_file(&lab.key)
+        .unwrap()
+        .encrypt(&mut rand::rng(), "synthetic")
+        .unwrap()
+        .write_openssh_file(&locked, LineEnding::LF)
+        .unwrap();
+    for (passphrase, accepted) in [("synthetic", true), ("wrong", false)] {
+        let mut hop = lab.hop(&lab.gateway);
+        hop.gateway.key_file = locked.to_string_lossy().into();
+        hop.password = Some(yuuterm_ssh::Zeroizing::new(passphrase.into()));
+        let (session, _out) = lab.connect(vec![hop]);
+        if accepted {
+            approve_all(&session).await;
+        } else {
+            let s = wait(&session, |s| s.finished).await;
+            assert!(s.password_rejected, "{}", s.status);
+            assert_eq!(s.rejected_gateway, Some(0));
+        }
+        session.disconnect();
+    }
+}

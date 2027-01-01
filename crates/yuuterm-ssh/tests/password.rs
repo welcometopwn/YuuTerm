@@ -315,7 +315,7 @@ async fn password_bounds_and_network_failure_do_not_report_refusal() {
     assert!(error.to_string().contains("16 KiB"));
     assert_eq!(f.c.password_calls.load(Ordering::SeqCst), 0);
     let mut wrong_mode = f.profile();
-    wrong_mode.ssh.auth = SshAuth::KeyFile;
+    wrong_mode.ssh.auth = SshAuth::WindowsAgent;
     let error = e
         .connect_with_password(
             wrong_mode,

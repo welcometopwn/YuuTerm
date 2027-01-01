@@ -40,7 +40,6 @@ export function groupSessions(
     });
 }
 
-/** Existing group names, for suggestions in the session editor. */
 export const groupNames = (profiles: Profile[]) =>
   [...new Set(profiles.map((p) => p.group?.trim() ?? "").filter(Boolean))].sort(
     byName,

@@ -64,6 +64,7 @@ pub struct SftpFixture {
     handles: HashMap<String, String>,
     next: u64,
     posix: bool,
+    root: bool,
 }
 impl SftpFixture {
     pub fn new(files: MemoryFiles, posix: bool) -> Self {
@@ -73,6 +74,18 @@ impl SftpFixture {
             handles: HashMap::new(),
             next: 0,
             posix,
+            root: false,
+        }
+    }
+    pub fn into_root(mut self) -> Self {
+        self.root = true;
+        self
+    }
+    fn allow(&self, path: &str) -> Result<(), StatusCode> {
+        if self.root || !path.contains("/locked") {
+            Ok(())
+        } else {
+            Err(StatusCode::PermissionDenied)
         }
     }
 }
@@ -132,6 +145,7 @@ impl russh_sftp::server::Handler for SftpFixture {
         Err(StatusCode::Failure)
     }
     async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, StatusCode> {
+        self.allow(&path)?;
         self.read = 0;
         let handle = format!("dir:{path}");
         Ok(Handle { id, handle })
@@ -171,6 +185,7 @@ impl russh_sftp::server::Handler for SftpFixture {
         flags: OpenFlags,
         attrs: FileAttributes,
     ) -> Result<Handle, StatusCode> {
+        self.allow(&filename)?;
         let mut files = self.files.lock().unwrap();
         if flags.contains(OpenFlags::CREATE) {
             if flags.contains(OpenFlags::EXCLUDE) && files.contains_key(&filename) {
@@ -321,6 +336,7 @@ impl russh_sftp::server::Handler for SftpFixture {
         Ok(ok(id))
     }
     async fn rename(&mut self, id: u32, old: String, new: String) -> Result<Status, StatusCode> {
+        self.allow(&old)?;
         let mut files = self.files.lock().unwrap();
         if files.contains_key(&new) {
             return Err(StatusCode::Failure);
@@ -330,6 +346,10 @@ impl russh_sftp::server::Handler for SftpFixture {
         Ok(ok(id))
     }
     async fn remove(&mut self, id: u32, path: String) -> Result<Status, StatusCode> {
+        if path.contains("/slow-delete/") {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        }
+        self.allow(&path)?;
         let mut files = self.files.lock().unwrap();
         if files.get(&path).is_some_and(|f| f.attrs.is_dir()) {
             return Err(StatusCode::Failure);
@@ -338,6 +358,7 @@ impl russh_sftp::server::Handler for SftpFixture {
         Ok(ok(id))
     }
     async fn rmdir(&mut self, id: u32, path: String) -> Result<Status, StatusCode> {
+        self.allow(&path)?;
         let mut files = self.files.lock().unwrap();
         if !files.get(&path).is_some_and(|f| f.attrs.is_dir())
             || files.keys().any(|p| p.starts_with(&format!("{path}/")))

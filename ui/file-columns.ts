@@ -3,7 +3,7 @@ import { fileOwner } from "./file-metadata.ts";
 
 export const fileColumns = [
   { key: "name", label: "Name", width: 180, min: 100, max: 1200 },
-  { key: "size", label: "Size (KB)", width: 90, min: 64, max: 800 },
+  { key: "size", label: "Size", width: 90, min: 64, max: 800 },
   { key: "modified", label: "Last modified", width: 170, min: 100, max: 800 },
   { key: "owner", label: "Owner / group", width: 200, min: 110, max: 1000 },
 ] as const;

@@ -344,7 +344,13 @@ pub(super) fn save_appearance(
     if !capture_only {
         config::save(&candidate)?;
     }
+    credentials::dialog::apply_theme(&candidate);
     state.engine.set_options(ssh_options(&candidate.behavior));
     c.prefs = candidate.clone();
+    drop(c);
+    super::ai_access::apply(
+        tauri::Manager::app_handle(&window),
+        candidate.behavior.ai_access,
+    );
     Ok(candidate)
 }

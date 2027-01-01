@@ -13,6 +13,102 @@ pub(crate) struct SavedPassword {
     pub owner: u64,
 }
 
+pub(crate) type Passphrases = std::collections::BTreeMap<String, Zeroizing<String>>;
+
+pub(crate) struct KeyStep {
+    pub account: Profile,
+    pub file: String,
+    pub gateway: Option<yuuterm_core::ResolvedGateway>,
+}
+
+pub(crate) fn key_steps(
+    route: &Profile,
+    target: Option<Profile>,
+    profiles: &[Profile],
+) -> Result<Vec<KeyStep>, String> {
+    let mut steps = Vec::new();
+    for hop in yuuterm_core::resolve_gateways(route, profiles)? {
+        if hop.hop.auth == SshAuth::KeyFile {
+            steps.push(KeyStep {
+                account: hop_account(route, profiles, &hop)?,
+                file: hop.hop.key_file.clone(),
+                gateway: Some(hop),
+            });
+        }
+    }
+    if let Some(account) = target {
+        steps.push(KeyStep {
+            file: account.ssh.key_file.clone(),
+            account,
+            gateway: None,
+        });
+    }
+    Ok(steps)
+}
+
+pub(crate) fn locked_key(
+    steps: &[KeyStep],
+    accepted: &std::collections::BTreeSet<String>,
+) -> Result<Option<usize>, String> {
+    for (index, step) in steps.iter().enumerate() {
+        if !accepted.contains(&step.file)
+            && yuuterm_ssh::key_file::encrypted(&step.file)
+            && credentials::saved_credential(&step.account, false)?.is_none()
+        {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn key_passphrase(
+    account: &Profile,
+    file: &str,
+    accepted: &Passphrases,
+) -> Result<(Zeroizing<String>, Option<SavedPassword>), String> {
+    if let Some(passphrase) = accepted.get(file) {
+        return Ok((passphrase.clone(), None));
+    }
+    let saved = credentials::saved_credential(account, false)?
+        .ok_or("Enter the key passphrase to connect")?;
+    Ok((
+        Zeroizing::new(saved.secret.expose_for_authentication().to_owned()),
+        saved.saved.map(|target| SavedPassword {
+            target,
+            owner: account.id,
+        }),
+    ))
+}
+
+pub(crate) fn persist_key_identity(
+    state: &Backend,
+    route: &Profile,
+    step: &KeyStep,
+    identity: &str,
+) -> Result<(), String> {
+    match &step.gateway {
+        None => persist_login_id(state, &step.account, identity),
+        Some(hop) => persist_hop_identity(state, route, hop, identity),
+    }
+}
+
+fn persist_hop_identity(
+    state: &Backend,
+    route: &Profile,
+    hop: &yuuterm_core::ResolvedGateway,
+    identity: &str,
+) -> Result<(), String> {
+    match hop.source_profile_id {
+        Some(id) => persist_credential_id(state, id, identity),
+        None => persist_gateway_credential_id(
+            state,
+            route.id & !crate::session_commands::RDP_TOOLS_KEY,
+            hop.index,
+            identity,
+        ),
+    }
+}
+
 /// Credential-store view of a manual hop. The ID stays stable per bookmark
 /// and position, is never a bookmark ID and never crosses IPC.
 pub(crate) fn gateway_credential_owner(
@@ -21,7 +117,9 @@ pub(crate) fn gateway_credential_owner(
     hop: &ManualGateway,
 ) -> Profile {
     let mut p = Profile {
-        id: (1 << 56) | ((index as u64) << 48) | owner.id,
+        id: (1 << 56)
+            | ((index as u64) << 48)
+            | (owner.id & !crate::session_commands::RDP_TOOLS_KEY),
         // Fixed and short: names are not part of the credential binding, and a
         // long bookmark name must not push this view past validation.
         name: format!("SSH gateway {}", index + 1),
@@ -33,7 +131,12 @@ pub(crate) fn gateway_credential_owner(
         credential_id: hop.credential_id.clone(),
         ..Default::default()
     };
-    p.ssh.auth = SshAuth::Password;
+    if hop.auth == SshAuth::KeyFile {
+        p.ssh.auth = SshAuth::KeyFile;
+        p.ssh.key_file = hop.key_file.clone();
+    } else {
+        p.ssh.auth = SshAuth::Password;
+    }
     p
 }
 
@@ -61,7 +164,9 @@ pub(crate) fn tools_credential_owner(rdp: &Profile) -> Option<Profile> {
 pub(crate) fn carry_tools_credential(old: &Profile, new: &mut Profile) -> Option<Profile> {
     new.rdp.tools_credential_id.clear();
     let before = tools_credential_owner(old).filter(|p| !p.credential_id.is_empty())?;
-    if tools_credential_owner(new).is_some_and(|p| credentials::same_destination(&before, &p)) {
+    if credentials::same_vpn(old, new)
+        && tools_credential_owner(new).is_some_and(|p| credentials::same_destination(&before, &p))
+    {
         new.rdp.tools_credential_id = before.credential_id;
         return None;
     }
@@ -115,9 +220,12 @@ pub(crate) fn route_needs_prompt(owner: &Profile, profiles: &[Profile]) -> Resul
         return Ok(true);
     }
     for hop in yuuterm_core::resolve_gateways(owner, profiles)? {
-        if hop.hop.auth == SshAuth::Password
-            && !credentials::has_saved(&hop_account(owner, profiles, &hop)?)?
-        {
+        let secret = match hop.hop.auth {
+            SshAuth::Password => true,
+            SshAuth::KeyFile => yuuterm_ssh::key_file::encrypted(&hop.hop.key_file),
+            SshAuth::WindowsAgent => false,
+        };
+        if secret && !credentials::has_saved(&hop_account(owner, profiles, &hop)?)? {
             return Ok(true);
         }
     }
@@ -142,6 +250,7 @@ pub(crate) fn sign_in(
     parent: HWND,
     state: &Backend,
     owner: &Profile,
+    accepted: &Passphrases,
 ) -> Result<(yuuterm_ssh::Route, Vec<Option<SavedPassword>>), String> {
     if !owner.uses_route() {
         return Ok(Default::default());
@@ -169,21 +278,17 @@ pub(crate) fn sign_in(
     let mut saved = Vec::with_capacity(total);
     for r in resolved {
         let account = hop_account(owner, &profiles, &r)?;
-        let mut gateway = r.hop;
+        let mut gateway = r.hop.clone();
         let mut password = None;
         let mut used = None;
         if gateway.auth == SshAuth::Password {
             let caption = format!("Gateway {} of {total} · {}", r.index + 1, gateway.host);
             let signed = credentials::resolve(parent, &account, &caption, 22)?
                 .ok_or("Sign-in cancelled; nothing was sent")?;
-            if let Some(identity) = &signed.new_identity {
-                let persisted = match r.source_profile_id {
-                    Some(id) => persist_credential_id(state, id, identity),
-                    None => persist_gateway_credential_id(state, owner.id, r.index, identity),
-                };
-                if let Err(e) = persisted {
-                    eprintln!("ssh: gateway saved-password identity not persisted: {e}");
-                }
+            if let Some(identity) = &signed.new_identity
+                && let Err(e) = persist_hop_identity(state, owner, &r, identity)
+            {
+                eprintln!("ssh: gateway saved-password identity not persisted: {e}");
             }
             gateway.username = signed.username.clone();
             password = Some(Zeroizing::new(
@@ -193,6 +298,12 @@ pub(crate) fn sign_in(
                 target,
                 owner: account.id,
             });
+        } else if gateway.auth == SshAuth::KeyFile
+            && yuuterm_ssh::key_file::encrypted(&gateway.key_file)
+        {
+            let (passphrase, saved) = key_passphrase(&account, &gateway.key_file, accepted)?;
+            password = Some(passphrase);
+            used = saved;
         }
         hops.push(Hop { gateway, password });
         saved.push(used);
@@ -201,6 +312,7 @@ pub(crate) fn sign_in(
         yuuterm_ssh::Route {
             hops,
             proxy_credentials,
+            vpn: crate::vpn::load(owner)?,
         },
         saved,
     ))
@@ -210,6 +322,7 @@ pub(crate) fn sign_in(
 /// position, host, port and user; clear the rest. Returns the credential views
 /// of old hop passwords that are no longer used, to forget them.
 pub(crate) fn carry_gateway_credentials(old: &Profile, new: &mut Profile) -> Vec<Profile> {
+    let same_vpn = credentials::same_vpn(old, new);
     let mut kept = vec![false; old.gateways.len()];
     for (index, gateway) in new.gateways.iter_mut().enumerate() {
         let yuuterm_core::Gateway::Manual(hop) = gateway else {
@@ -217,10 +330,12 @@ pub(crate) fn carry_gateway_credentials(old: &Profile, new: &mut Profile) -> Vec
         };
         hop.credential_id.clear();
         if let Some(yuuterm_core::Gateway::Manual(before)) = old.gateways.get(index)
+            && same_vpn
             && !before.credential_id.is_empty()
             && before.host.eq_ignore_ascii_case(&hop.host)
             && before.port == hop.port
             && before.username == hop.username
+            && before.auth == hop.auth
         {
             hop.credential_id = before.credential_id.clone();
             kept[index] = true;
@@ -328,6 +443,9 @@ pub(crate) async fn prepare(
     profile: &Profile,
 ) -> Result<Option<Forward>, String> {
     use tauri::Manager;
+    let accepted = lock(&state.passphrases)?
+        .remove(&profile.id)
+        .unwrap_or_default();
     if !profile.uses_route() {
         return Ok(None);
     }
@@ -352,6 +470,7 @@ pub(crate) async fn prepare(
                 windows::Win32::Foundation::HWND(parent as *mut _),
                 &state,
                 &owner,
+                &accepted,
             ));
         })
         .map_err(|e| e.to_string())?;
@@ -485,6 +604,86 @@ mod tests {
         assert!(
             matches!(&fresh.gateways[0], yuuterm_core::Gateway::Manual(h) if h.credential_id.is_empty())
         );
+    }
+
+    #[test]
+    fn every_locked_key_of_a_route_is_asked_for_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, content: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let locked =
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
+        let (first, second) = (file("first", locked), file("second", locked));
+        let hop = |key: &str| ManualGateway {
+            host: "jump.example".into(),
+            username: "user".into(),
+            auth: SshAuth::KeyFile,
+            key_file: key.into(),
+            ..Default::default()
+        };
+        let mut source = Profile {
+            id: 2,
+            host: "bastion.example".into(),
+            ..Default::default()
+        };
+        source.ssh.auth = SshAuth::KeyFile;
+        source.ssh.key_file = first.clone();
+        let mut target = Profile {
+            id: 7,
+            host: "target.example".into(),
+            ..Default::default()
+        };
+        target.ssh.auth = SshAuth::KeyFile;
+        target.ssh.key_file = first.clone();
+        target.gateways = vec![
+            yuuterm_core::Gateway::Saved { profile_id: 2 },
+            yuuterm_core::Gateway::Manual(hop(&second)),
+        ];
+        let profiles = [target.clone(), source];
+        assert!(route_needs_prompt(&target, &profiles).unwrap());
+        let steps = key_steps(&target, Some(target.clone()), &profiles).unwrap();
+        assert_eq!(
+            steps.iter().map(|s| s.account.id).collect::<Vec<_>>(),
+            [2, (1 << 56) | (1 << 48) | 7, 7]
+        );
+        let mut accepted = std::collections::BTreeSet::new();
+        assert_eq!(locked_key(&steps, &accepted).unwrap(), Some(0));
+        accepted.insert(first);
+        assert_eq!(locked_key(&steps, &accepted).unwrap(), Some(1));
+        accepted.insert(second);
+        assert_eq!(locked_key(&steps, &accepted).unwrap(), None);
+    }
+
+    #[test]
+    fn a_gateway_passphrase_is_separate_from_its_password_and_the_tools_key() {
+        let mut hop = ManualGateway {
+            host: "jump.example".into(),
+            username: "user".into(),
+            auth: SshAuth::Password,
+            credential_id: "a3bb189e-8bf9-3888-9912-ace4e6543002".into(),
+            ..Default::default()
+        };
+        let mut old = Profile {
+            id: 7,
+            ..Default::default()
+        };
+        old.gateways = vec![yuuterm_core::Gateway::Manual(hop.clone())];
+        hop.auth = SshAuth::KeyFile;
+        hop.key_file = "key".into();
+        let mut new = old.clone();
+        new.gateways = vec![yuuterm_core::Gateway::Manual(hop.clone())];
+        assert_eq!(carry_gateway_credentials(&old, &mut new).len(), 1);
+        let view = gateway_credential_owner(&old, 0, &hop);
+        assert_eq!(view.ssh.auth, SshAuth::KeyFile);
+        view.validate().unwrap();
+        let tools = Profile {
+            id: crate::session_commands::RDP_TOOLS_KEY | 7,
+            ..Default::default()
+        };
+        assert_eq!(gateway_credential_owner(&tools, 0, &hop).id, view.id);
     }
 
     #[test]

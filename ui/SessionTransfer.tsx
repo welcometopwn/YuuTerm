@@ -4,6 +4,7 @@ import { Ellipsis } from "lucide-react";
 import { ContextMenu, type MenuState } from "./ContextMenu";
 import { radioNavigation } from "./radio-navigation";
 import { Modal } from "./Modal";
+import type { useAutomaticSync } from "./useAutomaticSync";
 import { SessionSync } from "./SessionSync";
 import { importGatewayNote } from "./gateways";
 import { protocolLabel, type Preferences, type Profile } from "./types";
@@ -28,11 +29,13 @@ export function sshAuthLabel(auth: Profile["ssh"]["auth"]) {
 }
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 export function SessionTransfer({
+  autoSync,
   enabled,
   count,
   onImported,
   error,
 }: {
+  autoSync: ReturnType<typeof useAutomaticSync>;
   enabled: boolean;
   count: number;
   onImported: (p: Preferences) => void;
@@ -93,7 +96,7 @@ export function SessionTransfer({
     <>
       <button
         className="icon session-transfer-button"
-        title="Session import, export and sync"
+        title={autoSync.problem || "Session import, export and sync"}
         aria-label="Session import, export and sync"
         disabled={busy}
         onClick={(e) => {
@@ -126,10 +129,17 @@ export function SessionTransfer({
         }}
       >
         <Ellipsis size={15} />
+        {autoSync.problem && (
+          <span className="sync-alert" aria-label="Sync needs attention" />
+        )}
       </button>
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
       {syncing && (
-        <SessionSync onApplied={onImported} onClose={() => setSyncing(false)} />
+        <SessionSync
+          autoSync={autoSync}
+          onApplied={onImported}
+          onClose={() => setSyncing(false)}
+        />
       )}
       {mode && (
         <Modal
@@ -177,9 +187,8 @@ export function SessionTransfer({
                 </p>
                 <p>
                   Passwords make the file sensitive, so it is encrypted with a
-                  passphrase. Choose a file, then use the Windows password
-                  field. Create a new passphrase of at least 12 characters and
-                  enter it twice. The user name field is ignored.
+                  passphrase. Choose a file, then use the YuuTerm dialog. Create
+                  a new passphrase of at least 12 characters and enter it twice.
                 </p>
                 <p>
                   Private keys, SSH key passphrases and trusted host keys are

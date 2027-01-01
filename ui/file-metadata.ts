@@ -8,14 +8,20 @@ export function fileOwner(
   return `${owner ?? uid ?? "—"} / ${group ?? gid ?? "—"}`;
 }
 
-/** Decimal kilobytes rounded to hundredths; the UI tooltip retains exact bytes. */
-export function fileKilobytes(size: number | null): string {
-  return size === null
-    ? "—"
-    : (size / 1000).toLocaleString(undefined, {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      });
+export function fileSize(size: number | null): string {
+  if (size === null) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let value = size;
+  let unit = 0;
+  while (unit < units.length - 1 && value >= (unit ? 999.95 : 1000)) {
+    value /= 1000;
+    unit++;
+  }
+  const digits = unit ? 1 : 0;
+  return `${value.toLocaleString(undefined, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })} ${units[unit]}`;
 }
 
 export function fileModified(mtime: number | null): string {

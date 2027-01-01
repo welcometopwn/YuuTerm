@@ -1,6 +1,11 @@
 //! Bounded SFTP work, independent of the terminal input/output queue.
 use crate::{Snapshot, Wake};
 use anyhow::{Context, Result, bail, ensure};
+use futures_util::{
+    StreamExt,
+    future::BoxFuture,
+    stream::{FuturesOrdered, FuturesUnordered},
+};
 use russh_sftp::{
     client::{RawSftpSession, error::Error as SftpError},
     protocol::{FileAttributes, OpenFlags, Packet, StatusCode},
@@ -9,15 +14,18 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::{mpsc, oneshot, watch},
+    sync::{Semaphore, mpsc, oneshot, watch},
 };
 use tokio_util::sync::CancellationToken;
 
-pub const MAX_TRANSFER: u64 = 1024 * 1024 * 1024;
 pub const MAX_EDIT: u64 = 64 * 1024 * 1024;
 /// Bounds for a directory download: entries visited, nesting depth.
 pub const MAX_TREE_ENTRIES: usize = 10_000;
@@ -26,6 +34,11 @@ pub const MAX_TREE_DEPTH: usize = 32;
 pub const MAX_TREE_NAME_BYTES: usize = 1024 * 1024;
 pub const NOT_EMPTY: &str = "Directory is not empty";
 const CHUNK: usize = 32768;
+const MAX_REQUESTS: usize = 64;
+const FIRST_REQUESTS: usize = 2;
+const SLOW_REQUEST: Duration = Duration::from_millis(1500);
+const PARALLEL_FILES: usize = 16;
+const CANCEL_GRACE: Duration = Duration::from_secs(12);
 
 #[derive(Debug)]
 pub enum FileAction {
@@ -71,6 +84,10 @@ pub enum FileAction {
         path: String,
         local: PathBuf,
     },
+    UploadTree {
+        path: String,
+        local: PathBuf,
+    },
     /// A regular file, or a directory copied recursively into `local`.
     /// Symlinks and special files inside the tree are skipped, never followed.
     DownloadTree {
@@ -98,6 +115,7 @@ impl FileAction {
             | Self::Permissions { path, .. }
             | Self::Download { path, .. }
             | Self::Upload { path, .. }
+            | Self::UploadTree { path, .. }
             | Self::DownloadTree { path, .. }
             | Self::Replace { path, .. } => path,
         }
@@ -111,7 +129,17 @@ impl FileAction {
                 | Self::Delete { .. }
                 | Self::Permissions { .. }
                 | Self::Upload { .. }
+                | Self::UploadTree { .. }
                 | Self::Replace { .. }
+        )
+    }
+    pub(crate) fn unbounded(&self) -> bool {
+        matches!(
+            self,
+            Self::Download { edit: false, .. }
+                | Self::DownloadTree { .. }
+                | Self::Upload { .. }
+                | Self::UploadTree { .. }
         )
     }
     fn validate(&self) -> Result<()> {
@@ -248,6 +276,17 @@ pub(crate) enum Request {
         cancel: CancellationToken,
         reply: oneshot::Sender<Result<FileResult, String>>,
     },
+    Removed(String),
+    Switch(Switch),
+}
+pub(crate) struct Switch {
+    pub admin: Option<russh::Channel<russh::client::Msg>>,
+    pub reply: oneshot::Sender<Result<(), String>>,
+}
+impl std::fmt::Debug for Switch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Switch(admin: {})", self.admin.is_some())
+    }
 }
 #[derive(Clone)]
 pub struct FileClient {
@@ -284,7 +323,8 @@ impl FileClient {
         if self.session.is_cancelled() || cancel.is_cancelled() {
             return Err("Original connection or operation was cancelled".into());
         }
-        let (reply, rx) = oneshot::channel();
+        let deleting = matches!(&action, FileAction::Delete { .. });
+        let (reply, mut rx) = oneshot::channel();
         self.tx
             .try_send(Request::Action {
                 action,
@@ -294,9 +334,16 @@ impl FileClient {
             .map_err(|_| "SFTP is busy or unavailable")?;
         tokio::select! {
             biased;
-            _=self.session.cancelled()=>Err("Original connection closed; remote result may be uncertain. Refresh before retrying.".into()),
+            _=self.session.cancelled()=>{
+                cancel.cancel();
+                Err("Original connection closed; remote result may be uncertain. Refresh before retrying.".into())
+            },
+            _=cancel.cancelled(), if deleting=>match tokio::time::timeout(CANCEL_GRACE,&mut rx).await {
+                Ok(Ok(result))=>result,
+                _=>Err("Cancelled; the last deletion was not confirmed. Refresh before retrying.".into()),
+            },
             _=cancel.cancelled()=>Err("Cancelled; partial files may remain. Refresh/reconnect before retrying.".into()),
-            result=rx=>result.unwrap_or_else(|_|Err("SFTP closed; remote result may be uncertain. Refresh before retrying.".into())),
+            result=&mut rx=>result.unwrap_or_else(|_|Err("SFTP closed; remote result may be uncertain. Refresh before retrying.".into())),
         }
     }
 }
@@ -310,6 +357,7 @@ pub(crate) async fn execute(
 ) -> Result<FileResult> {
     action.validate()?;
     let path = action.path();
+    let transfer = Transfer::new(sftp, state, wake);
     match action {
         FileAction::Mkdir { .. } => {
             sftp.mkdir(
@@ -338,11 +386,11 @@ pub(crate) async fn execute(
             Ok(FileResult::default())
         }
         FileAction::Verify { .. } => Ok(FileResult {
-            fingerprint: Some(remote_hash(sftp, path).await?.0),
+            fingerprint: Some(remote_hash(&transfer, path).await?.0),
             ..Default::default()
         }),
         FileAction::Revision { .. } => {
-            let attrs = regular(sftp, path, MAX_EDIT).await?;
+            let attrs = regular(sftp, path, Some(MAX_EDIT)).await?;
             Ok(FileResult {
                 fingerprint: Some(metadata_revision(&attrs)),
                 ..Default::default()
@@ -370,19 +418,7 @@ pub(crate) async fn execute(
             Ok(FileResult::default())
         }
         FileAction::Delete { recursive, .. } => {
-            let attrs = sftp.lstat(path).await?.attrs;
-            if attrs.is_dir() && *recursive {
-                return delete_tree(sftp, path).await;
-            }
-            if attrs.is_dir() {
-                if let Err(error) = sftp.rmdir(path).await {
-                    ensure!(list(sftp, path).await?.is_empty(), NOT_EMPTY);
-                    return Err(error.into());
-                }
-            } else {
-                sftp.remove(path).await?;
-            }
-            Ok(FileResult::default())
+            delete(sftp, path, *recursive, &CancellationToken::new()).await
         }
         FileAction::Permissions {
             mode, recursive, ..
@@ -408,23 +444,16 @@ pub(crate) async fn execute(
         FileAction::Download { local, edit, .. } => {
             let target = resolve(sftp, path).await?;
             ensure!(!target.directory, "Choose a regular file, not a directory");
-            download(
-                sftp,
-                &target.path,
-                local,
-                if *edit { MAX_EDIT } else { MAX_TRANSFER },
-                None,
-                state,
-                wake,
-            )
-            .await
+            let limit = edit.then_some(MAX_EDIT);
+            download(&transfer, &target.path, local, limit, Target::Replace).await
         }
-        FileAction::DownloadTree { local, .. } => {
-            download_tree(sftp, path, local, state, wake).await
-        }
+        FileAction::DownloadTree { local, .. } => download_tree(&transfer, path, local).await,
         FileAction::Upload { local, .. } => {
             ensure_missing(sftp, path).await?;
-            upload(sftp, path, local, None, posix_rename, state, wake).await
+            upload(&transfer, path, local, None, None, posix_rename).await
+        }
+        FileAction::UploadTree { local, .. } => {
+            upload_tree(&transfer, path, local, posix_rename).await
         }
         FileAction::Replace {
             local,
@@ -432,16 +461,8 @@ pub(crate) async fn execute(
             expected_local,
             ..
         } => {
-            upload(
-                sftp,
-                path,
-                local,
-                Some((expected, expected_local.as_deref())),
-                posix_rename,
-                state,
-                wake,
-            )
-            .await
+            let expected = Some((expected, expected_local.as_deref()));
+            upload(&transfer, path, local, expected, None, posix_rename).await
         }
     }
 }
@@ -485,17 +506,19 @@ async fn ensure_missing(sftp: &RawSftpSession, path: &str) -> Result<()> {
         Err(e) => Err(e.into()),
     }
 }
-async fn regular(sftp: &RawSftpSession, path: &str, limit: u64) -> Result<FileAttributes> {
+async fn regular(sftp: &RawSftpSession, path: &str, limit: Option<u64>) -> Result<FileAttributes> {
     let attrs = sftp.lstat(path).await?.attrs;
     ensure!(
         attrs.is_regular() && !attrs.is_symlink(),
         "Choose a regular file; symlinks and special files are not transferred"
     );
-    ensure!(
-        attrs.size.is_some_and(|s| s <= limit),
-        "File exceeds the {} MiB preview limit or has unknown size",
-        limit / 1024 / 1024
-    );
+    if let Some(limit) = limit {
+        ensure!(
+            attrs.size.is_some_and(|s| s <= limit),
+            "File exceeds the {} MiB edit limit or has unknown size",
+            limit / 1024 / 1024
+        );
+    }
     Ok(attrs)
 }
 fn fingerprint(attrs: &FileAttributes, hash: Sha256) -> String {
@@ -511,50 +534,160 @@ pub fn metadata_revision(attrs: &FileAttributes) -> String {
         attrs.size, attrs.permissions, attrs.uid, attrs.gid, attrs.mtime
     )
 }
-fn progress(
-    state: &watch::Sender<Snapshot>,
-    wake: &Wake,
-    report: crate::TransferProgress,
-    last: &mut Option<Instant>,
-) {
-    if last.is_none_or(|at| at.elapsed() >= Duration::from_millis(150)) {
-        let verb = if report.upload {
-            "Uploading"
-        } else {
-            "Downloading"
+struct Transfer<'a> {
+    sftp: &'a RawSftpSession,
+    state: &'a watch::Sender<Snapshot>,
+    wake: &'a Wake,
+    done: AtomicU64,
+    shown: Mutex<Option<Instant>>,
+    permits: Semaphore,
+    requests: AtomicUsize,
+    stopped: AtomicBool,
+}
+impl<'a> Transfer<'a> {
+    fn new(sftp: &'a RawSftpSession, state: &'a watch::Sender<Snapshot>, wake: &'a Wake) -> Self {
+        Self {
+            sftp,
+            state,
+            wake,
+            done: AtomicU64::new(0),
+            shown: Mutex::new(None),
+            permits: Semaphore::new(FIRST_REQUESTS),
+            requests: AtomicUsize::new(FIRST_REQUESTS),
+            stopped: AtomicBool::new(false),
+        }
+    }
+    async fn paced<T>(&self, work: impl Future<Output = T>) -> Result<T> {
+        let permit = self.permits.acquire().await?;
+        let started = Instant::now();
+        let output = work.await;
+        let change = |next: fn(usize) -> Option<usize>| {
+            self.requests
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, next)
+                .is_ok()
         };
-        state.send_modify(|s| {
-            s.files_status = format!("{verb} · {} bytes", report.bytes);
-            s.transfer = Some(report);
+        if started.elapsed() > SLOW_REQUEST {
+            if change(|n| (n > 1).then(|| n - 1)) {
+                permit.forget();
+            }
+        } else if change(|n| (n < MAX_REQUESTS).then_some(n + 1)) {
+            self.permits.add_permits(1);
+        }
+        Ok(output)
+    }
+    fn report(&self, upload: bool, bytes: u64, total: u64, force: bool) {
+        let bytes = self.done.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        let Ok(mut shown) = self.shown.lock() else {
+            return;
+        };
+        if !force && shown.is_some_and(|at| at.elapsed() < Duration::from_millis(150)) {
+            return;
+        }
+        *shown = Some(Instant::now());
+        let verb = if upload { "Uploading" } else { "Downloading" };
+        self.state.send_modify(|s| {
+            s.files_status = format!("{verb} · {bytes} bytes");
+            s.transfer = Some(crate::TransferProgress {
+                upload,
+                bytes,
+                total: Some(total),
+            });
         });
-        wake();
-        *last = Some(Instant::now());
+        (self.wake)();
+    }
+    async fn block(&self, handle: &str, offset: u64, length: usize) -> Result<Vec<u8>> {
+        let mut block = Vec::new();
+        while block.len() < length {
+            let missing = length - block.len();
+            let read = self
+                .sftp
+                .read(handle, offset + block.len() as u64, missing as u32);
+            match self.paced(read).await? {
+                Ok(data) => {
+                    ensure!(
+                        !data.data.is_empty() && data.data.len() <= missing,
+                        "Invalid SFTP data length"
+                    );
+                    if block.is_empty() {
+                        block = data.data;
+                    } else {
+                        block.extend_from_slice(&data.data);
+                    }
+                }
+                Err(SftpError::Status(s)) if s.status_code == StatusCode::Eof => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(block)
+    }
+    async fn read(
+        &self,
+        handle: &str,
+        expected: u64,
+        limit: Option<u64>,
+        hash: &mut Sha256,
+        mut target: Option<(&mut tokio::fs::File, u64)>,
+    ) -> Result<u64> {
+        let mut blocks = FuturesOrdered::new();
+        let (mut asked, mut offset) = (0u64, 0u64);
+        loop {
+            while blocks.len() < MAX_REQUESTS && asked < expected {
+                let length = (expected - asked).min(CHUNK as u64) as usize;
+                blocks.push_back(self.block(handle, asked, length));
+                asked += length as u64;
+            }
+            if expected == 0 {
+                blocks.push_back(self.block(handle, asked, CHUNK));
+                asked += CHUNK as u64;
+            }
+            let Some(block) = blocks.next().await else {
+                break;
+            };
+            let block = block?;
+            ensure!(
+                !self.stopped.load(Ordering::Relaxed),
+                "Stopped because another file failed"
+            );
+            let complete = offset + block.len() as u64 == asked.min(offset + CHUNK as u64);
+            offset += block.len() as u64;
+            ensure!(
+                limit.is_none_or(|limit| offset <= limit),
+                "File grew beyond the edit limit"
+            );
+            hash.update(&block);
+            if let Some((file, total)) = target.as_mut() {
+                file.write_all(&block).await?;
+                self.report(false, block.len() as u64, *total, false);
+            }
+            if !complete {
+                break;
+            }
+        }
+        Ok(offset)
     }
 }
+#[derive(Clone, Copy)]
+enum Target {
+    Replace,
+    New,
+    Tree { total: u64 },
+}
 
-async fn remote_hash(sftp: &RawSftpSession, path: &str) -> Result<(String, FileAttributes)> {
-    let attrs = regular(sftp, path, MAX_EDIT).await?;
+async fn remote_hash(transfer: &Transfer<'_>, path: &str) -> Result<(String, FileAttributes)> {
+    let sftp = transfer.sftp;
+    let attrs = regular(sftp, path, Some(MAX_EDIT)).await?;
     let handle = sftp
         .open(path, OpenFlags::READ, FileAttributes::default())
         .await?
         .handle;
     let result = async {
         let mut hash = Sha256::new();
-        let mut offset = 0;
-        loop {
-            match sftp.read(&handle, offset, CHUNK as u32).await {
-                Ok(data) => {
-                    ensure!(
-                        !data.data.is_empty() && data.data.len() <= CHUNK,
-                        "Invalid SFTP data length"
-                    );
-                    offset += data.data.len() as u64;
-                    ensure!(offset <= MAX_EDIT, "Edit file grew beyond preview limit");
-                    hash.update(data.data);
-                }
-                Err(SftpError::Status(s)) if s.status_code == StatusCode::Eof => break,
-                Err(e) => return Err(e.into()),
-            }
+        let expected = attrs.size.unwrap_or(0);
+        let mut offset = transfer
+            .read(&handle, expected, Some(MAX_EDIT), &mut hash, None)
+            .await?;
+        if expected > 0 && offset == expected {
+            offset += transfer.block(&handle, offset, 1).await?.len() as u64;
         }
         ensure!(
             Some(offset) == attrs.size,
@@ -570,24 +703,18 @@ async fn remote_hash(sftp: &RawSftpSession, path: &str) -> Result<(String, FileA
 }
 
 async fn download(
-    sftp: &RawSftpSession,
+    transfer: &Transfer<'_>,
     path: &str,
     local: &Path,
-    limit: u64,
-    tree_base: Option<u64>,
-    state: &watch::Sender<Snapshot>,
-    wake: &Wake,
+    limit: Option<u64>,
+    target: Target,
 ) -> Result<FileResult> {
+    let sftp = transfer.sftp;
     let mut attrs = regular(sftp, path, limit).await?;
     let expected = attrs.size.unwrap_or(0);
-    let report = |offset: u64| crate::TransferProgress {
-        upload: false,
-        bytes: tree_base.unwrap_or(0) + offset,
-        total: if tree_base.is_some() {
-            None
-        } else {
-            Some(expected)
-        },
+    let total = match target {
+        Target::Tree { total } => total,
+        _ => expected,
     };
     let parent = local
         .parent()
@@ -604,31 +731,16 @@ async fn download(
         .handle;
     let result = async {
         let mut hash = Sha256::new();
-        let mut offset = 0;
-        let mut last = None;
-        progress(state, wake, report(0), &mut last);
-        while expected == 0 || offset < expected {
-            let length = if expected == 0 {
-                CHUNK
-            } else {
-                (expected - offset).min(CHUNK as u64) as usize
-            };
-            match sftp.read(&handle, offset, length as u32).await {
-                Ok(data) => {
-                    ensure!(
-                        !data.data.is_empty() && data.data.len() <= length,
-                        "Invalid SFTP data length"
-                    );
-                    offset += data.data.len() as u64;
-                    ensure!(offset <= limit, "File grew beyond transfer limit");
-                    hash.update(&data.data);
-                    file.write_all(&data.data).await?;
-                    progress(state, wake, report(offset), &mut last);
-                }
-                Err(SftpError::Status(s)) if s.status_code == StatusCode::Eof => break,
-                Err(e) => return Err(e.into()),
-            }
-        }
+        transfer.report(false, 0, total, false);
+        let offset = transfer
+            .read(
+                &handle,
+                expected,
+                limit,
+                &mut hash,
+                Some((&mut file, total)),
+            )
+            .await?;
         if offset < expected {
             attrs = sftp.fstat(&handle).await?.attrs;
             ensure!(
@@ -636,8 +748,12 @@ async fn download(
                 "Remote file changed size during download; partial retained"
             );
         }
-        file.sync_all().await?;
-        progress(state, wake, report(offset), &mut None);
+        if matches!(target, Target::Tree { .. }) {
+            file.flush().await?;
+        } else {
+            file.sync_all().await?;
+            transfer.report(false, 0, total, true);
+        }
         Ok(FileResult {
             bytes: offset,
             properties: Some(attrs.clone().into()),
@@ -651,6 +767,12 @@ async fn download(
     let result =
         result.with_context(|| format!("Partial download retained at {}", partial.display()))?;
     closed?;
+    ensure!(
+        matches!(target, Target::Replace) || tokio::fs::symlink_metadata(local).await.is_err(),
+        "{} was created during the download and is not overwritten; the download is at {}",
+        local.display(),
+        partial.display()
+    );
     tokio::fs::rename(&partial, local).await.with_context(|| {
         format!(
             "Could not finish download; partial retained at {}",
@@ -702,7 +824,10 @@ pub fn windows_name(name: &str) -> String {
     }
 }
 
-async fn list(sftp: &RawSftpSession, path: &str) -> Result<Vec<(String, FileAttributes)>> {
+pub(crate) async fn list(
+    sftp: &RawSftpSession,
+    path: &str,
+) -> Result<Vec<(String, FileAttributes)>> {
     let handle = sftp.opendir(path).await?.handle;
     let result = async {
         let mut entries = Vec::new();
@@ -801,13 +926,43 @@ async fn chmod_tree(sftp: &RawSftpSession, path: &str, mode: u32) -> Result<File
     Ok(result)
 }
 
-async fn delete_tree(sftp: &RawSftpSession, path: &str) -> Result<FileResult> {
+pub(crate) async fn delete(
+    sftp: &RawSftpSession,
+    path: &str,
+    recursive: bool,
+    cancel: &CancellationToken,
+) -> Result<FileResult> {
+    ensure!(!cancel.is_cancelled(), "Cancelled; nothing was deleted");
+    let attrs = sftp.lstat(path).await?.attrs;
+    if attrs.is_dir() && recursive {
+        return delete_tree(sftp, path, cancel).await;
+    }
+    if attrs.is_dir() {
+        if let Err(error) = sftp.rmdir(path).await {
+            ensure!(list(sftp, path).await?.is_empty(), NOT_EMPTY);
+            return Err(error.into());
+        }
+    } else {
+        sftp.remove(path).await?;
+    }
+    Ok(FileResult {
+        changed: 1,
+        ..Default::default()
+    })
+}
+
+async fn delete_tree(
+    sftp: &RawSftpSession,
+    path: &str,
+    cancel: &CancellationToken,
+) -> Result<FileResult> {
     let root = path.trim_end_matches('/').to_owned();
     ensure!(!root.is_empty(), "The root directory is never deleted");
     let mut directories = vec![root.clone()];
     let mut files = Vec::new();
     let mut pending = vec![(root, 0)];
     while let Some((remote, depth)) = pending.pop() {
+        ensure!(!cancel.is_cancelled(), "Cancelled; nothing was deleted");
         for (name, attrs) in list(sftp, &remote).await? {
             ensure!(
                 directories.len() + files.len() < MAX_TREE_ENTRIES,
@@ -832,6 +987,11 @@ async fn delete_tree(sftp: &RawSftpSession, path: &str) -> Result<FileResult> {
     }
     let mut result = FileResult::default();
     for target in &files {
+        ensure!(
+            !cancel.is_cancelled(),
+            "Cancelled after {} deleted entries; the rest was kept",
+            result.changed
+        );
         sftp.remove(target).await.with_context(|| {
             format!(
                 "{target}: deleting stopped after {} entries",
@@ -841,6 +1001,11 @@ async fn delete_tree(sftp: &RawSftpSession, path: &str) -> Result<FileResult> {
         result.changed += 1;
     }
     for target in directories.iter().rev() {
+        ensure!(
+            !cancel.is_cancelled(),
+            "Cancelled after {} deleted entries; the rest was kept",
+            result.changed
+        );
         sftp.rmdir(target).await.with_context(|| {
             format!(
                 "{target}: deleting stopped after {} entries",
@@ -852,85 +1017,226 @@ async fn delete_tree(sftp: &RawSftpSession, path: &str) -> Result<FileResult> {
     Ok(result)
 }
 
-async fn download_tree(
-    sftp: &RawSftpSession,
-    path: &str,
-    local: &Path,
-    state: &watch::Sender<Snapshot>,
-    wake: &Wake,
-) -> Result<FileResult> {
+async fn download_tree(transfer: &Transfer<'_>, path: &str, local: &Path) -> Result<FileResult> {
+    let sftp = transfer.sftp;
     let attrs = sftp.lstat(path).await?.attrs;
     if !attrs.is_dir() || attrs.is_symlink() {
-        return download(sftp, path, local, MAX_TRANSFER, None, state, wake).await;
+        return download(transfer, path, local, None, Target::New).await;
     }
     let mut result = FileResult::default();
-    let mut visited = 0;
-    let mut pending = vec![(path.trim_end_matches('/').to_owned(), local.to_owned(), 0)];
-    while let Some((remote, target, depth)) = pending.pop() {
-        // create_dir fails on an existing path, so nothing local is merged or overwritten.
-        tokio::fs::create_dir(&target)
+    let mut directories = Vec::new();
+    let mut files = Vec::new();
+    let (mut visited, mut total, mut depth) = (0, 0u64, 0);
+    let mut level = vec![(path.trim_end_matches('/').to_owned(), local.to_owned())];
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        // Drain open handles before checking each batch. A whole level can
+        // exceed the tree limit many times over before we count its children.
+        for batch in level.chunks(PARALLEL_FILES) {
+            let jobs = batch
+                .iter()
+                .map(|(remote, _)| -> BoxFuture<'_, _> { Box::pin(list(sftp, remote)) });
+            for ((remote, target), entries) in batch.iter().zip(in_order(jobs).await) {
+                let mut names = std::collections::HashSet::new();
+                for (name, attrs) in entries? {
+                    visited += 1;
+                    ensure!(
+                        visited <= MAX_TREE_ENTRIES,
+                        "The directory has more than {MAX_TREE_ENTRIES} entries; nothing was downloaded"
+                    );
+                    let child = format!("{remote}/{name}");
+                    ensure!(
+                        child.len() <= 4096,
+                        "Remote child path exceeds the 4096-byte limit; nothing was downloaded"
+                    );
+                    let local_name = windows_name(&name);
+                    ensure!(
+                        names.insert(local_name.to_lowercase()),
+                        "{child} collides with another name on Windows; nothing was downloaded"
+                    );
+                    let local_child = target.join(&local_name);
+                    if attrs.is_symlink() || !(attrs.is_dir() || attrs.is_regular()) {
+                        result.skipped += 1;
+                    } else if attrs.is_dir() {
+                        ensure!(
+                            depth < MAX_TREE_DEPTH,
+                            "{child} is nested deeper than {MAX_TREE_DEPTH} levels"
+                        );
+                        next.push((child, local_child));
+                    } else {
+                        total = total.saturating_add(attrs.size.unwrap_or(0));
+                        files.push((child, local_child));
+                    }
+                }
+                directories.push(target.clone());
+            }
+        }
+        level = next;
+        depth += 1;
+    }
+    for directory in &directories {
+        tokio::fs::create_dir(directory)
             .await
-            .with_context(|| format!("Cannot create {}", target.display()))?;
-        let mut names = std::collections::HashSet::new();
-        for (name, attrs) in list(sftp, &remote).await? {
-            visited += 1;
+            .with_context(|| format!("Cannot create {}", directory.display()))?;
+    }
+    let jobs = files.iter().map(|(remote, local)| -> BoxFuture<'_, _> {
+        Box::pin(async move {
+            download(transfer, remote, local, None, Target::Tree { total })
+                .await
+                .with_context(|| format!("{remote}: directory download stopped"))
+        })
+    });
+    result.bytes = every_file(transfer, jobs).await?;
+    transfer.report(false, 0, total, true);
+    Ok(result)
+}
+
+async fn in_order<'a, T>(mut jobs: impl Iterator<Item = BoxFuture<'a, T>>) -> Vec<T> {
+    let mut running = FuturesOrdered::new();
+    let mut done = Vec::new();
+    loop {
+        while running.len() < PARALLEL_FILES
+            && let Some(job) = jobs.next()
+        {
+            running.push_back(job);
+        }
+        match running.next().await {
+            Some(output) => done.push(output),
+            None => return done,
+        }
+    }
+}
+
+async fn every_file<'a>(
+    transfer: &Transfer<'_>,
+    mut jobs: impl Iterator<Item = BoxFuture<'a, Result<FileResult>>>,
+) -> Result<u64> {
+    let mut running = FuturesUnordered::new();
+    let mut bytes = 0;
+    let mut failure = None;
+    loop {
+        while failure.is_none()
+            && running.len() < PARALLEL_FILES
+            && let Some(job) = jobs.next()
+        {
+            running.push(job);
+        }
+        match running.next().await {
+            Some(Ok(done)) => bytes += done.bytes,
+            Some(Err(error)) => {
+                transfer.stopped.store(true, Ordering::Relaxed);
+                failure.get_or_insert(error);
+            }
+            None => return failure.map_or(Ok(bytes), Err),
+        }
+    }
+}
+
+async fn upload_tree(
+    transfer: &Transfer<'_>,
+    path: &str,
+    local: &Path,
+    posix_rename: bool,
+) -> Result<FileResult> {
+    let sftp = transfer.sftp;
+    ensure!(
+        tokio::fs::symlink_metadata(local).await?.is_dir(),
+        "Choose a local folder"
+    );
+    ensure_missing(sftp, path).await?;
+    let root = path.trim_end_matches('/').to_owned();
+    let mut directories = vec![root.clone()];
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    let mut result = FileResult::default();
+    let mut pending = vec![(local.to_owned(), root.clone(), 0)];
+    while let Some((directory, remote, depth)) = pending.pop() {
+        let mut entries = tokio::fs::read_dir(&directory).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let shown = entry.path();
             ensure!(
-                visited <= MAX_TREE_ENTRIES,
-                "Directory download stopped at {MAX_TREE_ENTRIES} entries; completed files remain"
+                directories.len() + files.len() < MAX_TREE_ENTRIES,
+                "The folder has more than {MAX_TREE_ENTRIES} entries; nothing was uploaded"
             );
+            let metadata = tokio::fs::symlink_metadata(&shown).await?;
+            if !metadata.is_dir() && !metadata.is_file() {
+                result.skipped += 1;
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name
+                .to_str()
+                .filter(|name| validate_name(name).is_ok())
+                .with_context(|| {
+                    format!(
+                        "{} has an unsupported name; nothing was uploaded",
+                        shown.display()
+                    )
+                })?;
             let child = format!("{remote}/{name}");
             ensure!(
                 child.len() <= 4096,
-                "Remote child path exceeds the 4096-byte limit; completed files remain"
+                "Remote child path exceeds the 4096-byte limit; nothing was uploaded"
             );
-            let local_name = windows_name(&name);
-            ensure!(
-                names.insert(local_name.to_lowercase()),
-                "{child} collides with another name on Windows; completed files remain"
-            );
-            let local_child = target.join(&local_name);
-            if attrs.is_symlink() || !(attrs.is_dir() || attrs.is_regular()) {
-                result.skipped += 1;
-            } else if attrs.is_dir() {
+            if metadata.is_dir() {
                 ensure!(
                     depth < MAX_TREE_DEPTH,
-                    "{child} is nested deeper than {MAX_TREE_DEPTH} levels"
+                    "{} is nested deeper than {MAX_TREE_DEPTH} levels; nothing was uploaded",
+                    shown.display()
                 );
-                pending.push((child, local_child, depth + 1));
+                directories.push(child.clone());
+                pending.push((shown, child, depth + 1));
             } else {
-                let file = download(
-                    sftp,
-                    &child,
-                    &local_child,
-                    MAX_TRANSFER - result.bytes,
-                    Some(result.bytes),
-                    state,
-                    wake,
-                )
-                .await
-                .with_context(|| format!("{child}: directory download stopped"))?;
-                result.bytes += file.bytes;
+                total = total.saturating_add(metadata.len());
+                files.push((shown, child));
             }
         }
     }
+    let kept = || format!("The incomplete folder stays at {root}; delete it before retrying");
+    let depth = |path: &String| path.matches('/').count();
+    directories.sort_by_key(depth);
+    for level in directories.chunk_by(|a, b| depth(a) == depth(b)) {
+        let jobs = level.iter().map(|directory| -> BoxFuture<'_, _> {
+            Box::pin(sftp.mkdir(
+                directory,
+                FileAttributes {
+                    permissions: Some(0o700),
+                    ..Default::default()
+                },
+            ))
+        });
+        let made = in_order(jobs).await;
+        for made in made {
+            made.with_context(kept)?;
+        }
+    }
+    let jobs = files.iter().map(|(source, target)| -> BoxFuture<'_, _> {
+        Box::pin(async move {
+            upload(transfer, target, source, None, Some(total), posix_rename)
+                .await
+                .with_context(|| target.clone())
+        })
+    });
+    result.bytes = every_file(transfer, jobs).await.with_context(kept)?;
+    transfer.report(true, 0, total, true);
     Ok(result)
 }
 
 async fn upload(
-    sftp: &RawSftpSession,
+    transfer: &Transfer<'_>,
     path: &str,
     local: &Path,
     expected: Option<(&String, Option<&str>)>,
+    tree: Option<u64>,
     posix_rename: bool,
-    state: &watch::Sender<Snapshot>,
-    wake: &Wake,
 ) -> Result<FileResult> {
+    let sftp = transfer.sftp;
     let original = if let Some((expected, _)) = expected {
         ensure!(
             posix_rename,
             "Server lacks posix-rename@openssh.com; safe replacement is unavailable"
         );
-        let (current, attrs) = remote_hash(sftp, path).await?;
+        let (current, attrs) = remote_hash(transfer, path).await?;
         ensure!(
             &current == expected,
             "Conflict: the remote file changed. Your local edit is retained; download/review the remote version first."
@@ -941,10 +1247,7 @@ async fn upload(
     };
     let mut file = tokio::fs::File::open(local).await?;
     let metadata = file.metadata().await?;
-    ensure!(
-        metadata.is_file() && metadata.len() <= MAX_TRANSFER,
-        "Select a regular local file up to 1 GiB"
-    );
+    ensure!(metadata.is_file(), "Select a regular local file");
     if let Some(attrs) = original.as_ref() {
         ensure!(
             metadata.len() <= MAX_EDIT,
@@ -976,30 +1279,44 @@ async fn upload(
         .handle;
     let result = async {
         let mut hash = Sha256::new();
+        let total = tree.unwrap_or(metadata.len());
+        transfer.report(true, 0, total, false);
         let mut offset = 0;
-        let mut buffer = vec![0; CHUNK];
-        let report = |bytes| crate::TransferProgress {
-            upload: true,
-            bytes,
-            total: Some(metadata.len()),
-        };
-        let mut last = None;
-        progress(state, wake, report(0), &mut last);
+        let mut writes = FuturesUnordered::new();
+        let mut finished = false;
         loop {
-            let n = file.read(&mut buffer).await?;
-            if n == 0 {
-                break;
+            while !finished && writes.len() < MAX_REQUESTS {
+                let mut block = vec![0; CHUNK];
+                let n = file.read(&mut block).await?;
+                if n == 0 {
+                    finished = true;
+                    break;
+                }
+                block.truncate(n);
+                ensure!(
+                    offset + n as u64 <= metadata.len(),
+                    "Local file grew during upload"
+                );
+                hash.update(&block);
+                let write = sftp.write(&handle, offset, block);
+                writes.push(async move { transfer.paced(write).await.map(|done| (n, done)) });
+                offset += n as u64;
             }
+            let Some(written) = writes.next().await else {
+                break;
+            };
+            let (n, written) = written?;
+            written?;
             ensure!(
-                offset + n as u64 <= MAX_TRANSFER,
-                "Local file grew beyond transfer limit"
+                !transfer.stopped.load(Ordering::Relaxed),
+                "Stopped because another file failed"
             );
-            hash.update(&buffer[..n]);
-            sftp.write(&handle, offset, buffer[..n].to_vec()).await?;
-            offset += n as u64;
-            progress(state, wake, report(offset), &mut last);
+            transfer.report(true, n as u64, total, false);
         }
-        progress(state, wake, report(offset), &mut None);
+        drop(writes);
+        if tree.is_none() {
+            transfer.report(true, 0, total, true);
+        }
         ensure!(
             offset == metadata.len(),
             "Local file changed size during upload"
@@ -1028,8 +1345,8 @@ async fn upload(
         }
         read += n as u64;
         ensure!(
-            read <= MAX_TRANSFER,
-            "Local file grew beyond transfer limit"
+            read <= bytes,
+            "Local file changed during upload; remote temporary upload retained at {temporary}"
         );
         local_hash.update(&buffer[..n]);
     }
@@ -1076,7 +1393,7 @@ async fn upload(
                 && preserved.permissions.map(|m| m & 0o7777) == mode,
             "Server did not preserve original owner/group/mode; remote temporary file retained"
         );
-        let (current, _) = remote_hash(sftp, path).await?;
+        let (current, _) = remote_hash(transfer, path).await?;
         ensure!(
             Some(&current) == expected.map(|(remote, _)| remote),
             "Conflict during upload: remote file changed. Both original and temporary upload are retained."
@@ -1095,7 +1412,7 @@ async fn upload(
         sftp.rename(&temporary, path).await?;
     }
     let fingerprint = if expected.is_some() {
-        let (current, _) = remote_hash(sftp, path).await?;
+        let (current, _) = remote_hash(transfer, path).await?;
         ensure!(
             current.ends_with(&format!(":{uploaded_hash}")),
             "Upload completed but remote content changed again; local copy retained"

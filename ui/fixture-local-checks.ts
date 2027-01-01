@@ -117,7 +117,6 @@ export async function checkLocalTerminal(ids: number[]) {
         ),
       "The unsaved local terminal is listed with the quick sessions",
     );
-    // A local session needs no host to be saved from the editor.
     button("New session")!.click();
     await until(
       () => !!document.querySelector("dialog[open] select"),

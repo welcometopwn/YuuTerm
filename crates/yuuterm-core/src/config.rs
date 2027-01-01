@@ -91,6 +91,8 @@ pub struct Behavior {
     pub file_editor: FileEditor,
     #[serde(skip_serializing_if = "is_default")]
     pub refresh_open_files: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub ai_access: bool,
     #[serde(skip_serializing_if = "is_default_success")]
     pub success_secs: Option<u16>,
     #[serde(skip_serializing_if = "is_default_info")]
@@ -131,6 +133,7 @@ impl Default for Behavior {
             auto_reconnect: false,
             file_editor: FileEditor::VsCode,
             refresh_open_files: false,
+            ai_access: false,
             success_secs: SUCCESS_SECS,
             info_secs: INFO_SECS,
             error_secs: ERROR_SECS,

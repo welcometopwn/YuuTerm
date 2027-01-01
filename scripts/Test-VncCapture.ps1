@@ -3,7 +3,7 @@ param([switch]$SkipBuild,[ValidateSet('raw','tight','zrle')][string]$Encoding='r
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-$securityCondition=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty,'Windows Security')
+. "$PSScriptRoot/SignInFixture.ps1"
 $root=Split-Path $PSScriptRoot -Parent
 $folder=Join-Path $root ('target/vnc-native-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $names=@('YUUTERM_CAPTURE_PROFILE','YUUTERM_CAPTURE_SCOPE','YUUTERM_CAPTURE','YUUTERM_CAPTURE_REPORT','WEBVIEW2_USER_DATA_FOLDER','APPDATA','LOCALAPPDATA','YUUTERM_VNC_FIXTURE_ENCODING','YUUTERM_VNC_FIXTURE_AUTH')
@@ -34,33 +34,19 @@ try {
     $answered=0
     $submitted=[Collections.Generic.HashSet[string]]::new()
     while(-not $app.HasExited -and [DateTime]::UtcNow -lt $deadline){
-        # CredUI is hosted out of process, without a usable HWND owner chain.
-        # Match the exact VNC caption and this run's ephemeral loopback endpoint
-        # in the system broker. Windows can reuse an existing broker HWND.
-        $windows=[System.Windows.Automation.AutomationElement]::RootElement.FindAll(
-            [System.Windows.Automation.TreeScope]::Children,$securityCondition)
+        $windows = @(Get-SignInFixtureDialog $app.Id)
         foreach($dialog in $windows){
-            $broker=Get-Process -Id $dialog.Current.ProcessId -ErrorAction SilentlyContinue
-            if(-not $broker -or $broker.Path -ne (Join-Path $env:WINDIR 'System32/CredentialUIBroker.exe')){continue}
+            if ($dialog.Current.ProcessId -ne $app.Id -or $dialog.Current.ClassName -ne '#32770') { continue }
             $items=$dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
             $labels=@($items | ForEach-Object {$_.Current.Name})
             $matchesEndpoint=@($labels | Where-Object {$_-eq $expectedEndpoint})
-            Write-Verbose ("Broker candidate: endpoint matches="+$matchesEndpoint.Count+" caption="+($labels -contains 'YuuTerm VNC sign-in'))
+            Write-Verbose ("Dialog candidate: endpoint matches="+$matchesEndpoint.Count+" caption="+($labels -contains 'YuuTerm VNC sign-in'))
             if($labels -notcontains 'YuuTerm VNC sign-in' -or $matchesEndpoint.Count -ne 1){continue}
+            if ($answered -eq 0) { Save-FixtureWindow $dialog.Current.NativeWindowHandle (Join-Path $folder "sign-in.png") }
             $identity=$dialog.GetRuntimeId() -join ','
             if($submitted.Contains($identity)){continue}
             # Leave Remember me unchecked: these fixtures test one-shot sign-in.
-            $edits=@($items | Where-Object {$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit})
-            $passwords=@($edits | Where-Object {$_.Current.IsPassword})
-            Write-Verbose ("Native fields="+$edits.Count+" password fields="+$passwords.Count+" runtime="+$identity)
-            if($passwords.Count -ne 1){continue}
-            foreach($edit in $edits){
-                $value=if($edit.Current.IsPassword){'password'}elseif($Authentication -eq 'plain'){'fixture'}else{''}
-                $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($value)
-            }
-            $ok=@($items | Where-Object {$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.Name -match '^(OK|Sign in|Connect)$'})
-            if($ok.Count -ne 1){throw 'Native VNC submit button not found'}
-            $ok[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Submit-SignInFixture $dialog $app.Id 'fixture' 'password'
             $null=$submitted.Add($identity)
             $answered++
             Write-Verbose ("Submitted native prompt "+$answered)

@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
 import {
   MAX_GATEWAYS,
   brokenGateways,
+  choiceLabels,
   gatewayPath,
   newManualGateway,
   savedChoices,
@@ -14,16 +15,15 @@ export function GatewayEditor({
   profile,
   profiles,
   onChange,
-  onProxy,
 }: {
   profile: Profile;
   profiles: Profile[];
-  onProxy: (value: Profile["proxy"]) => void;
   onChange: (gateways: Gateway[]) => void;
 }) {
   const proxy = profile.proxy;
   const gateways = profile.gateways ?? [];
   const choices = savedChoices(profile, profiles);
+  const labels = choiceLabels(choices);
   const broken = brokenGateways(profile, profiles);
   const replace = (index: number, gateway: Gateway) =>
     onChange(gateways.map((g, i) => (i === index ? gateway : g)));
@@ -38,73 +38,7 @@ export function GatewayEditor({
   };
   return (
     <fieldset className="session-statistics-settings gateway-settings">
-      <legend>Proxy and SSH gateways</legend>
-      <label>
-        Proxy
-        <select
-          value={proxy?.kind ?? ""}
-          onChange={(event) => {
-            const kind = event.target.value;
-            onProxy(
-              kind === "Socks5" || kind === "HttpConnect"
-                ? {
-                    kind,
-                    host: proxy?.host ?? "",
-                    port: kind === "Socks5" ? 1080 : 8080,
-                    authenticate: proxy?.authenticate ?? false,
-                  }
-                : undefined,
-            );
-          }}
-        >
-          <option value="">None</option>
-          <option value="Socks5">SOCKS5</option>
-          <option value="HttpConnect">HTTP CONNECT</option>
-        </select>
-      </label>
-      {proxy && (
-        <>
-          <div className="form-row">
-            <label>
-              Proxy host
-              <input
-                maxLength={253}
-                value={proxy.host}
-                onChange={(e) =>
-                  onProxy({ ...proxy, host: e.target.value.trim() })
-                }
-              />
-            </label>
-            <label className="port-field">
-              Proxy port
-              <input
-                type="number"
-                min={1}
-                max={65535}
-                value={proxy.port || ""}
-                onChange={(e) =>
-                  onProxy({ ...proxy, port: Number(e.target.value) })
-                }
-              />
-            </label>
-          </div>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={proxy.authenticate}
-              onChange={(e) =>
-                onProxy({ ...proxy, authenticate: e.target.checked })
-              }
-            />
-            Ask for proxy credentials in Windows
-          </label>
-          <p className="hint">
-            The proxy connects to the first SSH gateway or the destination.
-            Proxy credentials travel unencrypted. Use a trusted network.
-          </p>
-        </>
-      )}
-      {!proxy && !gateways.length && <p className="hint">Direct connection</p>}
+      <legend>SSH gateways</legend>
       {gateways.map((g, index) => {
         const n = index + 1;
         const source =
@@ -178,9 +112,9 @@ export function GatewayEditor({
                   {!source && (
                     <option value={g.profile_id}>Choose a session</option>
                   )}
-                  {choices.map((c) => (
+                  {choices.map((c, i) => (
                     <option key={c.id} value={c.id}>
-                      {c.name}
+                      {labels[i]}
                     </option>
                   ))}
                 </select>
@@ -282,15 +216,18 @@ export function GatewayEditor({
         Add gateway
       </button>
       {gateways.length >= MAX_GATEWAYS && <small>Up to 4 gateways</small>}
-      {(proxy || gateways.length > 0) && (
+      {(proxy?.host || gateways.length > 0) && (
         <p className="gateway-path" aria-label="Connection path">
           {gatewayPath(profile, profiles)}
         </p>
       )}
-      <p className="hint">
-        Each gateway's host key is verified separately; a changed key blocks the
-        connection. Passwords are asked for in the Windows prompt.
-      </p>
+      {gateways.length > 0 && (
+        <p className="hint">
+          Each gateway's host key is verified separately; a changed key blocks
+          the connection. YuuTerm asks for passwords and key passphrases when
+          connecting.
+        </p>
+      )}
     </fieldset>
   );
 }

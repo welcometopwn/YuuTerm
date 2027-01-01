@@ -139,6 +139,56 @@ impl server::Handler for SshFixture {
             s.close(id)?;
             return Ok(());
         }
+        if command.starts_with(b"env LC_ALL=C su") {
+            let sudo = command.starts_with(b"env LC_ALL=C sudo");
+            s.channel_success(id)?;
+            let handle = s.handle();
+            let mut stream = self.channels.remove(&id).unwrap().into_stream();
+            let sftp =
+                SftpFixture::new(self.files.clone(), self.posix.load(Ordering::SeqCst)).into_root();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let prompt: &[u8] = if sudo {
+                    b"[sudo] password for fixture: "
+                } else {
+                    b"Password: "
+                };
+                stream.write_all(prompt).await.unwrap();
+                let mut typed = Vec::new();
+                while typed.last() != Some(&b'\n') {
+                    let Ok(byte) = stream.read_u8().await else {
+                        return;
+                    };
+                    typed.push(byte);
+                }
+                if typed == b"admin-fixture\n" {
+                    stream.write_all(b"\nYUUTERM-ADMIN-READY\n").await.unwrap();
+                    russh_sftp::server::run(stream, sftp).await;
+                    return;
+                }
+                if sudo {
+                    let _ = stream.write_all(b"Sorry, try again.\n").await;
+                    let _ = stream.write_all(prompt).await;
+                    let _ = stream.read_u8().await;
+                } else {
+                    let _ = stream.write_all(b"su: Authentication failure\n").await;
+                    let _ = handle.exit_status_request(id, 1).await;
+                }
+                let _ = handle.close(id).await;
+            });
+            return Ok(());
+        }
+        if let Some(text) = command.strip_prefix(b"fixture-run ") {
+            s.channel_success(id)?;
+            s.data(id, text.to_vec())?;
+            s.extended_data(id, 1, b" and a warning".to_vec())?;
+            if text != b"hang" {
+                s.exit_status_request(id, 3)?;
+                s.eof(id)?;
+                s.close(id)?;
+            }
+            return Ok(());
+        }
         let extended = command
             == yuuterm_ssh::statistics::command(yuuterm_ssh::statistics::Extras {
                 load: true,

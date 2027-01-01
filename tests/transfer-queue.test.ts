@@ -78,6 +78,25 @@ test("keeps items per live id and reports byte progress and speed", async () => 
   await queue.settled([key, other]);
 });
 
+test("a batch keeps its results when one connection clears completed rows", async () => {
+  let release!: () => void;
+  const { queue } = harness(async ({ id }) => {
+    if (id === 2) await new Promise<void>((resolve) => (release = resolve));
+    return { bytes: 1, skipped: 0 };
+  });
+  const first = queue.enqueue(1, [upload(1)]);
+  const second = queue.enqueue(2, [upload(2)]);
+  const batch = queue.settled([...first, ...second]);
+  await queue.settled(first);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(queue.forLive(1).length, 0);
+  release();
+  assert.deepEqual(
+    (await batch).map((item) => item.key),
+    [...first, ...second],
+  );
+});
+
 test("failures stay failed until retried manually", async () => {
   const { queue, calls } = harness(async (_args, attempt) => {
     if (attempt === 1) throw "SFTP closed";
@@ -113,11 +132,11 @@ test("cancel marks running work cancelled and skips queued work", async () => {
   assert.equal(calls.filter((c) => c.command === "transfer_run").length, 1);
 });
 
-test("removing an upload releases its staged token", async () => {
+test("finished transfers leave the list and release their staged token", async () => {
   const { queue, calls } = harness(async () => ({ bytes: 1, skipped: 0 }));
   const [key] = queue.enqueue(1, [upload(9)]);
   await queue.settled([key]);
-  queue.clearFinished(1);
+  await new Promise((r) => setTimeout(r, 5));
   assert.equal(queue.forLive(1).length, 0);
   assert.deepEqual(calls.find((c) => c.command === "transfer_forget")?.args, {
     tokens: [9],
@@ -138,8 +157,24 @@ test("closing a connection discards pending jobs and never replays them on a new
   assert.deepEqual(queue.forLive(8), []);
   assert.equal(calls.filter((c) => c.command === "transfer_run").length, 1);
 });
+test("finished transfers with skipped entries stay until they are removed", async () => {
+  const { queue } = harness(async (args) => ({
+    bytes: 1,
+    skipped: (args.job as { token: number }).token === 1 ? 2 : 0,
+  }));
+  const keys = queue.enqueue(1, [upload(1), upload(2)]);
+  const done = await queue.settled(keys);
+  assert.equal(done.length, 2);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(
+    queue.forLive(1).map((i) => i.key),
+    [keys[0]],
+  );
+  queue.remove(keys[0]);
+  assert.equal(queue.forLive(1).length, 0);
+});
 test("shared download destination stays valid until the last retry is removed", async () => {
-  const { queue, calls } = harness(async () => ({ bytes: 1, skipped: 0 }));
+  const { queue, calls } = harness(() => Promise.reject("SFTP closed"));
   const keys = queue.enqueue(
     1,
     ["a", "b"].map((name) => ({

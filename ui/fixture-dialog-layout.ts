@@ -372,8 +372,26 @@ export async function checkDialogLayout(
       await pause();
     }
     if (name === "gateway") {
+      const gatewayButton = (label: string) =>
+        Array.from(panel.querySelectorAll<HTMLButtonElement>("button")).find(
+          (b) => (b.ariaLabel ?? b.textContent?.trim()) === label,
+        )!;
+      gatewayButton("Add gateway").click();
+      await until(
+        () => !!panel.querySelector(".gateway-row > small"),
+        "A saved session can be added as gateway",
+      );
+      await still("session-gateways");
+      gatewayButton("Remove gateway 1").click();
+      await pause();
+      const method = (label: string) =>
+        Array.from(
+          panel.querySelectorAll<HTMLButtonElement>(".route-options button"),
+        ).find((b) => b.textContent === label)!;
+      method("Proxy").click();
+      await pause();
       const proxy = panel.querySelector<HTMLSelectElement>(
-        ".gateway-settings select",
+        '[aria-label="Proxy type"]',
       )!;
       const select = async (value: string) => {
         proxy.value = value;
@@ -385,7 +403,7 @@ export async function checkDialogLayout(
         panel.querySelector<HTMLInputElement>(".port-field input")?.value;
       await until(() => port() === "1080", "SOCKS5 uses its default port");
       input(
-        panel.querySelector<HTMLInputElement>(".gateway-settings input")!,
+        panel.querySelector<HTMLInputElement>('[aria-label="Proxy host"]')!,
         "proxy.example.org",
       );
       await pause();
@@ -398,7 +416,8 @@ export async function checkDialogLayout(
         "HTTP CONNECT keeps the host and updates the route",
       );
       await still("proxy-route");
-      await select("");
+      method("Direct").click();
+      await pause();
       await until(
         () => !panel.querySelector(".gateway-path"),
         "Clearing the proxy restores a direct route",
@@ -423,6 +442,12 @@ export async function checkDialogLayout(
     );
     await pause();
   };
+  const signIn = connection.querySelector<HTMLSelectElement>(
+    'select:has(option[value="WindowsAgent"])',
+  )!;
+  signIn.value = "WindowsAgent";
+  signIn.dispatchEvent(new Event("change", { bubbles: true }));
+  await pause();
   await find("named pipe");
   const advanced = connection.querySelector("details")!;
   await until(
