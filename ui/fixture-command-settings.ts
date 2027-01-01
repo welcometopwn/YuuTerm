@@ -87,7 +87,6 @@ export async function checkCommandSettings(
   await addCommand("Deploy", "Uptime", "  uptime -p  ", "run");
   await addCommand("Deploy", "List files", "ls -la ", "insert");
   await addCommand("Docker", "Compose up", "docker compose up -d", "confirm");
-  // Custom commands can be ordered above the built-in ones.
   const compose = () =>
     section("Docker")!.querySelectorAll<HTMLElement>(".command-row")[0];
   for (let n = 0; n < 20 && !compose().classList.contains("custom"); n++) {

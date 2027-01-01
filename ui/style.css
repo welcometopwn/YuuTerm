@@ -173,7 +173,13 @@ small,
   align-items: center;
   flex-shrink: 0;
   gap: 4px;
-  padding: 0 6px;
+  padding: 0 7px;
+}
+.tool-divider {
+  height: 16px;
+  width: 1px;
+  margin-inline: 3px;
+  background: var(--line);
 }
 .window-controls {
   display: flex;
@@ -347,12 +353,73 @@ small,
   width: 24px;
   padding: 2px;
 }
+dialog.sync-dialog {
+  width: 528px;
+  border-color: var(--control-line);
+  overflow-wrap: anywhere;
+}
+.sync-dialog .dialog-actions {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.sync-dialog .link-button {
+  margin-right: auto;
+  color: var(--muted);
+  text-decoration: none;
+}
+.sync-dialog .link-button:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+.sync-dialog .ssh-actions button {
+  flex: 1;
+}
+.sync-dialog .ssh-actions button.active {
+  background: color-mix(in srgb, var(--accent) 10%, var(--chrome));
+}
+.sync-comparison,
+.sync-dialog .hint {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sync-dialog [role="alert"] {
+  border-left: 2px solid var(--accent);
+  background: var(--side);
+  padding: 8px 12px;
+}
+.sync-dialog [role="status"],
+.sync-private,
+.sync-last,
+.sync-location,
+.sync-changes h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sync-dialog svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.sync-dialog .dialog-header svg,
+.sync-dialog button svg {
+  color: inherit;
+}
+.sync-dialog [role="status"] {
+  color: var(--accent);
+  margin: 12px 0 0;
+}
 .sync-changes {
   margin: 14px 0;
 }
 .sync-changes h3 {
   margin: 0 0 6px;
   font-size: 13px;
+  font-weight: 500;
+  flex-wrap: wrap;
+}
+.sync-changes h3 small {
+  margin-left: auto;
 }
 .sync-changes small {
   color: var(--muted);
@@ -365,6 +432,8 @@ small,
   padding: 0;
   list-style: none;
   border: 1px solid var(--line);
+  background: var(--side);
+  border-radius: 4px;
 }
 .sync-changes li {
   display: flex;
@@ -381,21 +450,74 @@ small,
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.sync-changes li[data-action="removed"] small {
-  color: var(--danger, #f38ba8);
+.sync-changes li small {
+  font-size: 11px;
+  text-transform: capitalize;
 }
-.sync-status {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 6px 16px;
+.sync-changes li[data-action="added"] small {
+  color: var(--accent);
+}
+.sync-changes li[data-action="removed"] small {
+  color: var(--danger, var(--text));
+  font-weight: 600;
+}
+.session-transfer-button:has(.sync-alert) {
+  position: relative;
+}
+.sync-alert {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #eab96a;
+}
+.sync-location {
+  align-items: flex-start;
+  gap: 10px;
+  background: var(--side);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 12px;
   font-size: 13px;
 }
-.sync-status dt {
+.sync-location strong {
+  font-weight: 500;
+}
+.sync-path,
+.sync-last {
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--muted);
 }
-.sync-status dd {
-  margin: 0;
-  overflow-wrap: anywhere;
+.sync-path {
+  margin-top: 3px;
+  user-select: text;
+}
+.sync-last {
+  margin: 12px 0 16px;
+  flex-wrap: wrap;
+}
+.sync-last time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.sync-dialog label.sync-option {
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  margin-bottom: 4px;
+  font-size: 13px;
+}
+.sync-option + .hint {
+  margin-top: 4px;
+}
+.sync-dialog .sync-option input {
+  accent-color: var(--accent);
+  inline-size: 16px;
+  block-size: 16px;
 }
 .session-import-list {
   max-height: 260px;
@@ -478,6 +600,12 @@ small,
 }
 .file-list {
   user-select: none;
+}
+.file-list:focus {
+  outline: none;
+}
+.file-row.file-deleting {
+  opacity: 0.45;
 }
 .file-row.file-selected {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
@@ -763,10 +891,7 @@ small,
   color: #f5bcc5;
 }
 .workspace-actions {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 3px;
+  display: contents;
 }
 .view-menu {
   position: relative;
@@ -831,12 +956,23 @@ small,
   margin-left: 6px;
 }
 .workspace-bar {
-  height: 34px;
+  min-height: 34px;
+  flex-wrap: wrap;
   display: flex;
   flex-shrink: 0;
   min-width: 0;
   background: var(--side);
   border-bottom: 1px solid var(--line);
+}
+.workspace-bar > .tabs {
+  flex-basis: min(120px, 100%);
+  min-height: 33px;
+}
+.workspace-bar .top-actions {
+  max-width: 100%;
+  min-height: 33px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .tab-swatches {
   display: flex;
@@ -1015,10 +1151,13 @@ small,
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
   padding: 0 7px;
   border-bottom: 1px solid #ffffff07;
   font-size: 11px;
+}
+.pane-bar .ai-access-action[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
 }
 .pane-title {
   padding: 3px 5px;
@@ -1034,7 +1173,6 @@ small,
   color: var(--muted);
   margin-right: auto;
 }
-/* SSH gateways */
 .endpoint:has(+ .endpoint-via) {
   margin-right: 0;
 }
@@ -1052,8 +1190,14 @@ small,
 .gateway-row {
   display: grid;
   gap: 0;
-  padding: 8px 0;
+  padding: 12px 0 14px;
   border-bottom: 1px solid var(--line);
+}
+.gateway-row > small {
+  margin-top: 8px;
+}
+.gateway-settings > button {
+  margin-top: 14px;
 }
 .gateway-row.invalid select {
   outline: 1px solid var(--danger, #f38ba8);
@@ -1505,6 +1649,7 @@ dialog pre {
   color: #dfb380;
 }
 .files-panel {
+  container: file-browser / inline-size;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1515,39 +1660,92 @@ dialog pre {
   font-size: 11px;
   color: var(--muted);
 }
+.workspace-actions .icon[aria-pressed="true"],
 .follow-shell[aria-pressed="true"] {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 15%, transparent);
 }
-.file-host {
+.file-controls {
+  padding: 8px 10px 0;
+}
+.file-host,
+.file-tools {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  padding: 14px 12px 8px;
+  gap: 2px;
+}
+.file-host {
   font-size: 12px;
-  overflow-wrap: anywhere;
   color: var(--muted);
 }
-.files-panel form {
+.file-host > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  margin-right: 6px;
+}
+.file-controls .shell-waiting {
+  padding: 4px 0;
+}
+.file-controls form {
   display: flex;
-  margin: 4px 10px;
+  margin: 4px 0;
   gap: 2px;
 }
 .files-panel input {
   font-size: 12px;
   padding: 6px;
 }
-.file-tools {
-  display: flex;
-  align-items: center;
-  padding: 0 8px;
-  gap: 2px;
+.file-controls form input {
+  flex: 1;
+  min-width: 0;
 }
-.file-tools span {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 10px;
+.file-tools {
+  flex-wrap: wrap;
+  gap: 1px;
+}
+.file-tools .icon {
+  min-width: 26px;
+  padding: 5px 4px;
+}
+.file-tools-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--line);
+}
+@container file-browser (max-width: 244px) {
+  .file-tools .icon {
+    min-width: 0;
+    flex: 1;
+    padding-inline: 1px;
+  }
+  .file-tools-divider {
+    margin-inline: 1px;
+  }
+}
+@container file-browser (min-width: 540px) {
+  .file-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .file-host {
+    grid-area: 1 / 1;
+  }
+  .file-tools {
+    grid-area: 1 / 2;
+    gap: 3px;
+  }
+  .file-tools .icon {
+    min-width: 28px;
+  }
+  .file-tools-divider {
+    margin-inline: 5px;
+  }
+  .file-controls form,
+  .file-controls .shell-waiting {
+    grid-column: 1 / -1;
+  }
 }
 .file-status {
   font-size: 11px;
@@ -2098,7 +2296,6 @@ dialog pre {
   user-select: none;
   pointer-events: none;
 }
-/* RDP pane with the remote-tools panel on the right. */
 .rdp-split {
   display: flex;
   flex: 1;
@@ -2162,7 +2359,6 @@ dialog pre {
   width: var(--tools-width, 340px);
   max-width: calc(100% - 200px);
 }
-/* Drag handle between the pane and the remote-tools panel. */
 .tools-resizer {
   flex: none;
   width: 5px;
@@ -2199,7 +2395,6 @@ dialog pre {
   color: var(--accent);
   white-space: nowrap;
 }
-/* SSH tools panel: command catalog and folder sizes. */
 .ssh-tools .ssh-commands,
 .ssh-tools .ssh-storage {
   overflow: hidden;
@@ -2386,7 +2581,6 @@ dialog pre {
   font-variant-numeric: tabular-nums;
 }
 
-/* Settings → Commands (SSH tools layout). */
 .command-settings {
   max-height: min(56vh, 460px);
   overflow-y: auto;
@@ -2521,8 +2715,6 @@ dialog.settings-dialog {
   margin-top: 4px;
 }
 
-
-/* Terminal pop-out windows. */
 .popout-window {
   display: flex;
   flex-direction: column;

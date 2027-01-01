@@ -103,12 +103,21 @@ export class TransferQueue {
 
   settled(keys: number[]): Promise<TransferItem[]> {
     return new Promise((resolve) => {
+      // Completed rows can disappear while the rest of this batch is pending.
+      const requested = new Set(keys);
+      const results = new Map<number, TransferItem>();
       const check = () => {
-        const items = keys.flatMap((k) => this.find(k) ?? []);
-        if (items.some((i) => i.state === "queued" || i.state === "running"))
-          return;
+        let pending = false;
+        for (const item of this.items) {
+          if (!requested.has(item.key)) continue;
+          if (item.state === "queued" || item.state === "running") {
+            results.delete(item.key);
+            pending = true;
+          } else results.set(item.key, item);
+        }
+        if (pending) return;
         stop();
-        resolve(items);
+        resolve(keys.flatMap((key) => results.get(key) ?? []));
       };
       const stop = this.subscribe(check);
       check();
@@ -157,10 +166,11 @@ export class TransferQueue {
     this.changed();
   }
 
-  clearFinished(liveId: number) {
+  private clearFinished(liveId: number) {
     const finished = this.items.filter(
-      (i) => i.liveId === liveId && i.state === "done",
+      (i) => i.liveId === liveId && i.state === "done" && !i.skipped,
     );
+    if (!finished.length) return;
     this.items = this.items.filter((i) => !finished.includes(i));
     this.forget(finished);
     this.changed();
@@ -231,6 +241,7 @@ export class TransferQueue {
       }
     } finally {
       this.running.delete(liveId);
+      this.clearFinished(liveId);
     }
   }
 
@@ -310,4 +321,26 @@ export function formatBytes(bytes: number): string {
     unit++;
   }
   return `${unit ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
+
+// The progress total may already reflect a newer size than Explorer received.
+export function changedDragFile(
+  transfers: TransferItem[],
+  listing: { name: string; size: number | null }[],
+): string | undefined {
+  return listing.find(
+    (file, i) => file.size !== null && file.size !== transfers[i]?.bytes,
+  )?.name;
+}
+
+export function dragProblem(
+  items: TransferItem[],
+  expected: number,
+): string | null {
+  const done = items.filter((i) => i.state === "done").length;
+  if (done === expected) return null;
+  const reason = items.find((i) => i.state === "failed")?.error;
+  return reason
+    ? `Drag and drop stopped; not everything was copied. ${reason}`
+    : "Drag and drop was cancelled; not everything was copied.";
 }

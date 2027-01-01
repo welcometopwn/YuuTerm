@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useMemo,
+  useSyncExternalStore,
   type CSSProperties,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -23,6 +24,7 @@ import {
   Download,
   Trash2,
   Columns2,
+  ShieldCheck,
 } from "lucide-react";
 import { WindowsPermissions } from "./WindowsPermissions";
 import { PosixPermissions } from "./PosixPermissions";
@@ -30,11 +32,14 @@ import { Modal } from "./Modal";
 import { ContextMenu } from "./ContextMenu";
 import { TransferList } from "./TransferList";
 import { transfers } from "./transfer-queue";
+import { DeleteList } from "./DeleteList";
+import { deletions } from "./delete-queue";
+import { dragOut } from "./drag-out";
 import type { Live, FileEntry } from "./types";
 import { quotedPath, displayName, windowsDrivePath } from "./input-policy";
-import { selectEntry } from "./file-selection";
+import { selectEntry, TypeAhead } from "./file-selection";
 import { FileNavigation, FileClickPairs } from "./file-navigation";
-import { fileKilobytes, fileModified, fileOwner } from "./file-metadata";
+import { fileSize, fileModified, fileOwner } from "./file-metadata";
 import {
   fileColumns,
   columnWidth,
@@ -99,13 +104,9 @@ function FileCell({ entry, column }: { entry: FileEntry; column: FileColumn }) {
         <span
           className="file-size"
           aria-label="Size in KB"
-          title={
-            entry.size === null
-              ? "Unknown size"
-              : `${entry.size} bytes; 1 KB = 1000 bytes`
-          }
+          title={entry.size === null ? "Unknown size" : `${entry.size} bytes`}
         >
-          {entry.directory ? "—" : fileKilobytes(entry.size)}
+          {entry.directory ? "—" : fileSize(entry.size)}
         </span>
       );
     case "modified":
@@ -224,12 +225,15 @@ export function Files({
   const [selected, setSelected] = useState<string[]>([]);
   const anchor = useRef<string | null>(null);
   const [bulkDelete, setBulkDelete] = useState<Target[] | null>(null);
-  const [nonEmpty, setNonEmpty] = useState<{
-    name: string;
-    answer: (yes: boolean) => void;
-  } | null>(null);
+  const deleting = useSyncExternalStore(deletions.subscribe, () =>
+    deletions.forLive(live?.id ?? 0),
+  );
+  const admin = !!live?.meta?.files_admin;
+  const asking = deleting.items.find((i) => i.state === "asking");
+  const list = useRef<HTMLDivElement>(null);
+  const listActive = useRef(false);
+  const typeAhead = useRef(new TypeAhead());
   const operation = useRef(false);
-  const stopBatch = useRef(false);
   const current = useRef(live);
   current.current = live;
   const navigationError = useRef(error);
@@ -296,12 +300,31 @@ export function Files({
       (e) => navigationError.current(String(e)),
     );
   }, [live?.id, sftpWaiting]);
+  const pathEdited = !!path && path !== (live?.meta?.path ?? "");
   useEffect(() => {
     setPath(live?.meta?.path ?? "");
     setSelected([]);
     anchor.current = null;
+    typeAhead.current.reset();
     setBulkDelete(null);
   }, [live?.id, live?.meta?.path]);
+  useEffect(() => {
+    const track = (event: Event) => {
+      const target = event.target as Element | null;
+      if (!target?.closest?.("dialog, .context-menu"))
+        listActive.current = !!list.current?.contains(target);
+    };
+    document.addEventListener("pointerdown", track, true);
+    document.addEventListener("focusin", track, true);
+    return () => {
+      document.removeEventListener("pointerdown", track, true);
+      document.removeEventListener("focusin", track, true);
+    };
+  }, []);
+  useEffect(() => {
+    if (listActive.current && !busy && document.activeElement === document.body)
+      list.current?.focus({ preventScroll: true });
+  }, [entries, busy, dialog, bulkDelete, asking]);
   useEffect(() => {
     let active = true;
     if (live) {
@@ -502,11 +525,46 @@ export function Files({
     setSelected([]);
     anchor.current = null;
   };
+  const jump = (key: string) => {
+    const name = typeAhead.current.find(
+      names,
+      anchor.current,
+      key,
+      performance.now(),
+    );
+    if (name) {
+      pick(name, {});
+      const row = list.current?.querySelector<HTMLButtonElement>(
+        `[data-name="${CSS.escape(name)}"] > button`,
+      );
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+    return name !== undefined;
+  };
   const canDownload =
     !busy &&
     connected &&
     targets.length > 0 &&
     !targets.some((t) => t.entry.symlink);
+  const startDrag = (target: Target) => {
+    const several = selected.length > 1 && selected.includes(target.entry.name);
+    const items = (several ? targets : [target]).filter(
+      (t) => !t.entry.symlink,
+    );
+    if (!several) pick(target.entry.name, {});
+    if (!items.length)
+      return error("Symbolic links cannot be dragged; use Open instead.");
+    void dragOut(
+      target.id,
+      items.map(({ entry, path }) => ({
+        name: entry.name,
+        path,
+        size: entry.directory ? null : entry.size,
+      })),
+      error,
+    );
+  };
   const requestDelete = () => {
     if (busy || !connected || !targets.length) return;
     setProblem("");
@@ -556,72 +614,39 @@ export function Files({
       operation.current = false;
     }
   };
-  const removeTarget = async (target: Target) => {
-    const send = (recursive: boolean) =>
-      invoke("file_action", {
-        id: target.id,
-        action: { kind: "delete", path: target.path, recursive },
-      });
-    try {
-      await send(false);
-    } catch (e) {
-      if (!String(e).includes("Directory is not empty")) throw e;
-      const yes = await new Promise<boolean>((answer) =>
-        setNonEmpty({ name: target.entry.name, answer }),
-      );
-      setNonEmpty(null);
-      if (!yes) throw new Error("Cancelled; the folder was kept.");
-      await send(true);
-    }
+  const signInAsAdmin = (then?: () => void) => {
+    if (!live) return;
+    if (admin) return then?.();
+    const { id } = live;
+    void invoke<boolean>("files_admin", { id, enable: true })
+      .then((signedIn) => {
+        if (signedIn) then?.();
+      })
+      .catch(error);
   };
-  const deleteOne = async (d: Dialog) => {
-    if (operation.current) return;
-    operation.current = true;
-    setBusy(true);
-    setProblem("");
-    try {
-      await removeTarget(d.target);
-      setDialog(null);
-      notify("File operation completed");
-    } catch (e) {
-      setProblem(String(e));
-    } finally {
-      setBusy(false);
-      operation.current = false;
-    }
+  const leaveAdmin = () => {
+    if (live)
+      void invoke("files_admin", { id: live.id, enable: false }).catch(error);
   };
-  const deleteSelected = async () => {
-    if (!bulkDelete || operation.current) return;
-    operation.current = true;
-    const snapshot = bulkDelete;
-    stopBatch.current = false;
-    setBusy(true);
-    setProblem("");
-    let completed = 0;
-    try {
-      for (const target of snapshot) {
-        if (stopBatch.current)
-          throw new Error("Cancelled; remaining items were retained.");
-        if (
-          current.current?.id !== target.id ||
-          !current.current.meta?.connected
-        )
-          throw new Error("Original connection is no longer active.");
-        await removeTarget(target);
-        completed++;
-        setBulkDelete(
-          (items) => items?.filter((t) => t.path !== target.path) ?? null,
-        );
-        setSelected((s) => s.filter((name) => name !== target.entry.name));
-      }
-      setBulkDelete(null);
-      notify(`Deleted ${completed} ${completed === 1 ? "item" : "items"}`);
-    } catch (e) {
-      setProblem(`${completed} deleted; stopped. ${String(e)}`);
-    } finally {
-      setBusy(false);
-      operation.current = false;
-    }
+  const startDelete = async (items: Target[]) => {
+    if (!items.length) return;
+    clearSelection();
+    await removeItems(
+      items[0].id,
+      items.map((t) => ({ name: t.entry.name, path: t.path })),
+    );
+  };
+  const removeItems = async (
+    id: number,
+    items: { name: string; path: string }[],
+  ) => {
+    const { deleted, kept, problem } = await deletions.enqueue(id, items);
+    if (!deleted && !kept && !problem) return;
+    const summary =
+      `Deleted ${deleted} ${deleted === 1 ? "item" : "items"}` +
+      (kept ? ` · ${kept} kept` : "");
+    if (problem) error(`${summary} · ${problem}`);
+    else notify(summary);
   };
   const run = async <T,>(
     id: number,
@@ -832,161 +857,204 @@ export function Files({
     >
       {live ? (
         <>
-          <div className="file-host">
-            <span>{live.meta?.endpoint ?? "Connecting…"}</span>
-            {onFollowShell && live.protocol === "Ssh" && (
+          <div className="file-controls">
+            <div className="file-host">
+              <span>{live.meta?.endpoint ?? "Connecting…"}</span>
+            </div>
+            {live.followShell && !live.shellPath && (
+              <div className="shell-waiting">
+                Waiting for a prompt with a directory…
+              </div>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                browse(path);
+              }}
+            >
               <button
                 type="button"
-                className="icon follow-shell"
-                aria-label="Follow shell directory"
-                title={
-                  live.followShell
-                    ? "Stop following the shell directory"
-                    : "Follow shell directory"
-                }
-                aria-pressed={!!live.followShell}
-                disabled={!connected}
-                onClick={() => onFollowShell(live.id, !live.followShell)}
+                className="icon"
+                title="Parent directory"
+                aria-label="Parent directory"
+                disabled={!connected || busy}
+                onClick={browseParent}
               >
-                <FolderSync size={15} />
+                <ArrowUp />
               </button>
-            )}
-          </div>
-          {live.followShell && !live.shellPath && (
-            <div className="shell-waiting">
-              Waiting for a prompt with a directory…
+              <input
+                aria-label="Remote path"
+                value={path}
+                onChange={(e) => setPath(e.target.value)}
+                maxLength={4096}
+              />
+              {pathEdited ? (
+                <button
+                  className="icon"
+                  title="Open path"
+                  aria-label="Open path"
+                  disabled={!connected || busy}
+                >
+                  <Play size={12} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="icon"
+                  title="Refresh files"
+                  aria-label="Refresh files"
+                  disabled={!connected || busy}
+                  onClick={() => browse(live.meta?.path ?? ".")}
+                >
+                  <RefreshCw />
+                </button>
+              )}
+            </form>
+            <div className="file-tools">
+              <button
+                className="icon"
+                title="Upload files"
+                aria-label="Upload file"
+                disabled={!connected || !live.meta?.path}
+                onClick={() => void pickUploads()}
+              >
+                <Upload />
+              </button>
+              <button
+                className="icon"
+                aria-label="Download selected files"
+                title="Download selected files and directories"
+                disabled={!canDownload}
+                onClick={() => void downloadSelected()}
+              >
+                <Download />
+              </button>
+              <button
+                className="icon"
+                title="New directory"
+                aria-label="New directory"
+                disabled={!connected || busy || !live.meta?.path}
+                onClick={() => create("directory")}
+              >
+                <FolderPlus />
+              </button>
+              <button
+                className="icon"
+                title="New file"
+                aria-label="New file"
+                disabled={!connected || busy || !live.meta?.path}
+                onClick={() => create("file")}
+              >
+                <FilePlus />
+              </button>
+              <button
+                className="icon"
+                aria-label="Delete selected items"
+                title="Delete selected items (Del)"
+                disabled={busy || !connected || !targets.length}
+                onClick={requestDelete}
+              >
+                <Trash2 />
+              </button>
+              <span className="file-tools-divider" />
+              {onFollowShell && live.protocol === "Ssh" && (
+                <button
+                  type="button"
+                  className="icon follow-shell"
+                  aria-label="Follow shell directory"
+                  title={
+                    live.followShell
+                      ? "Stop following the shell directory"
+                      : "Follow shell directory"
+                  }
+                  aria-pressed={!!live.followShell}
+                  disabled={!connected}
+                  onClick={() => onFollowShell(live.id, !live.followShell)}
+                >
+                  <FolderSync size={15} />
+                </button>
+              )}
+              {live.meta?.protocol === "Ssh" && (
+                <button
+                  className="icon files-admin-toggle"
+                  title={
+                    admin
+                      ? "Stop working with files as administrator"
+                      : "Work with files as administrator (root)"
+                  }
+                  aria-label="Files as administrator"
+                  aria-pressed={admin}
+                  disabled={!connected || busy}
+                  onClick={() => (admin ? leaveAdmin() : signInAsAdmin())}
+                >
+                  <ShieldCheck size={15} />
+                </button>
+              )}
+              {expandable && (
+                <button
+                  className="icon"
+                  title={
+                    expanded
+                      ? "Narrow file browser"
+                      : "Widen file browser to show details"
+                  }
+                  aria-label="Widen file browser"
+                  aria-pressed={expanded}
+                  onClick={() => {
+                    onResize?.(!expanded);
+                  }}
+                >
+                  <Columns2 />
+                </button>
+              )}
+              {autoUpload && (
+                <button
+                  className="auto-upload-on"
+                  title="Saved files upload without asking on this connection. Click to ask again."
+                  aria-label="Ask before uploads"
+                  onClick={onAskUploads}
+                >
+                  Auto-upload on
+                </button>
+              )}
+              {busy && (
+                <button
+                  className="icon"
+                  title="Cancel file operation"
+                  aria-label="Cancel file operation"
+                  onClick={() =>
+                    void invoke("file_cancel", { id: live.id }).catch(error)
+                  }
+                >
+                  <X />
+                </button>
+              )}
             </div>
-          )}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              browse(path);
-            }}
-          >
-            <input
-              aria-label="Remote path"
-              value={path}
-              onChange={(e) => setPath(e.target.value)}
-              maxLength={4096}
-            />
-            <button
-              className="icon"
-              title="Open path"
-              aria-label="Open path"
-              disabled={!connected || busy}
-            >
-              <Play size={12} />
-            </button>
-          </form>
-          <div className="file-tools">
-            {expandable && (
-              <button
-                className="icon"
-                title={
-                  expanded
-                    ? "Narrow file browser"
-                    : "Widen file browser to show details"
-                }
-                aria-label="Widen file browser"
-                aria-pressed={expanded}
-                onClick={() => {
-                  onResize?.(!expanded);
-                }}
-              >
-                <Columns2 />
-              </button>
-            )}
-            <button
-              className="icon"
-              title="Parent directory"
-              aria-label="Parent directory"
-              disabled={!connected || busy}
-              onClick={browseParent}
-            >
-              <ArrowUp />
-            </button>
-            <button
-              className="icon"
-              title="Refresh files"
-              aria-label="Refresh files"
-              disabled={!connected || busy}
-              onClick={() => browse(live.meta?.path ?? ".")}
-            >
-              <RefreshCw />
-            </button>
-            <button
-              className="icon"
-              title="Upload files"
-              aria-label="Upload file"
-              disabled={!connected || !live.meta?.path}
-              onClick={() => void pickUploads()}
-            >
-              <Upload />
-            </button>
-            {autoUpload && (
-              <button
-                className="auto-upload-on"
-                title="Saved files upload without asking on this connection. Click to ask again."
-                aria-label="Ask before uploads"
-                onClick={onAskUploads}
-              >
-                Auto-upload on
-              </button>
-            )}
-            <button
-              className="icon"
-              title="New directory"
-              aria-label="New directory"
-              disabled={!connected || busy || !live.meta?.path}
-              onClick={() => create("directory")}
-            >
-              <FolderPlus />
-            </button>
-            <button
-              className="icon"
-              title="New file"
-              aria-label="New file"
-              disabled={!connected || busy || !live.meta?.path}
-              onClick={() => create("file")}
-            >
-              <FilePlus />
-            </button>
-            <button
-              className="icon"
-              aria-label="Download selected files"
-              title="Download selected files and directories"
-              disabled={!canDownload}
-              onClick={() => void downloadSelected()}
-            >
-              <Download />
-            </button>
-            <button
-              className="icon"
-              aria-label="Delete selected items"
-              title="Delete selected items (Del)"
-              disabled={busy || !connected || !targets.length}
-              onClick={requestDelete}
-            >
-              <Trash2 />
-            </button>
-            {busy && (
-              <button
-                className="icon"
-                title="Cancel file operation"
-                aria-label="Cancel file operation"
-                onClick={() =>
-                  void invoke("file_cancel", { id: live.id }).catch(error)
-                }
-              >
-                <X />
-              </button>
-            )}
           </div>
           <div className="file-status" role="status">
             {live.meta?.files_status ?? "Waiting for SSH"}
             {selected.length > 0 && ` · ${selected.length} selected`}
           </div>
+          {admin ? (
+            <div className="admin-files">Working as administrator (root)</div>
+          ) : (
+            connected &&
+            /permission denied/i.test(live.meta?.files_status ?? "") && (
+              <div className="admin-files">
+                <button className="admin-offer" onClick={() => signInAsAdmin()}>
+                  Work as administrator
+                </button>
+              </div>
+            )
+          )}
           <TransferList liveId={live.id} />
+          <DeleteList
+            liveId={live.id}
+            view={deleting}
+            onAdmin={({ liveId, name, path }) =>
+              signInAsAdmin(() => void removeItems(liveId, [{ name, path }]))
+            }
+          />
           {problem && !recovering && (
             <div className="file-error" role="alert">
               {problem}
@@ -994,6 +1062,8 @@ export function Files({
           )}
           <div
             className="file-list"
+            ref={list}
+            tabIndex={-1}
             style={columnStyle}
             onClick={(e) => {
               if (e.target === e.currentTarget) clearSelection();
@@ -1017,7 +1087,15 @@ export function Files({
                   anchor.current = names[0];
                   setSelected(names.slice(0, 100));
                 }
-              }
+              } else if (
+                [...e.key].length === 1 &&
+                !e.ctrlKey &&
+                !e.altKey &&
+                !e.metaKey &&
+                !e.nativeEvent.isComposing &&
+                jump(e.key)
+              )
+                e.preventDefault();
             }}
           >
             <div className="file-columns">
@@ -1266,13 +1344,18 @@ export function Files({
               const target = { entry, path: join(entry.name), id: live.id };
               return (
                 <div
-                  className={`file-row ${entry.directory ? "directory" : ""} ${selected.includes(entry.name) ? "file-selected" : ""}`}
+                  className={`file-row ${entry.directory ? "directory" : ""} ${selected.includes(entry.name) ? "file-selected" : ""} ${deleting.items.some((i) => i.path === target.path && i.state !== "failed") ? "file-deleting" : ""}`}
                   key={entry.name}
                   data-name={entry.name}
                 >
                   <button
                     aria-pressed={selected.includes(entry.name)}
                     disabled={!connected || busy}
+                    draggable
+                    onDragStart={(e) => {
+                      e.preventDefault();
+                      startDrag(target);
+                    }}
                     onClick={(e) => {
                       pick(entry.name, {
                         ctrl: e.ctrlKey || e.metaKey,
@@ -1415,20 +1498,27 @@ export function Files({
           </div>
         </Modal>
       )}
-      {nonEmpty && (
+      {asking && (
         <Modal
+          key={asking.key}
           title="Folder is not empty"
-          onClose={() => nonEmpty.answer(false)}
+          onClose={() => deletions.answer(asking.key, false)}
         >
           <p>
-            &quot;{nonEmpty.name}&quot; is not empty. Delete it and everything
+            &quot;{asking.name}&quot; is not empty. Delete it and everything
             inside?
           </p>
           <div className="dialog-actions">
-            <button className="danger" onClick={() => nonEmpty.answer(true)}>
+            <button
+              className="danger"
+              onClick={() => deletions.answer(asking.key, true)}
+            >
               Delete everything
             </button>
-            <button data-initial-focus onClick={() => nonEmpty.answer(false)}>
+            <button
+              data-initial-focus
+              onClick={() => deletions.answer(asking.key, false)}
+            >
               Cancel
             </button>
           </div>
@@ -1437,7 +1527,7 @@ export function Files({
       {bulkDelete && (
         <Modal
           title={`Delete ${bulkDelete.length === 1 ? "item" : `${bulkDelete.length} items`}`}
-          onClose={busy ? undefined : () => setBulkDelete(null)}
+          onClose={() => setBulkDelete(null)}
         >
           <p>
             {bulkDelete.length === 1
@@ -1445,42 +1535,25 @@ export function Files({
               : `These ${bulkDelete.length} items are deleted permanently; the server has no recycle bin.`}
           </p>
           <ul className="bulk-items">
-            {bulkDelete
-              .filter((t) => selected.includes(t.entry.name))
-              .map((t) => (
-                <li key={t.path}>{displayName(t.path)}</li>
-              ))}
+            {bulkDelete.map((t) => (
+              <li key={t.path}>{displayName(t.path)}</li>
+            ))}
           </ul>
-          {problem && (
-            <p className="file-error" role="alert">
-              {problem}
-            </p>
+          {admin && (
+            <p className="warning">You are deleting as administrator (root).</p>
           )}
           <div className="dialog-actions">
-            {busy && (
-              <button
-                onClick={() => {
-                  stopBatch.current = true;
-                  void invoke("file_cancel", { id: bulkDelete[0]?.id }).catch(
-                    error,
-                  );
-                }}
-              >
-                Cancel remaining
-              </button>
-            )}
             <button
               className="danger"
-              disabled={busy || !connected}
-              onClick={() => void deleteSelected()}
+              disabled={!connected}
+              onClick={() => {
+                setBulkDelete(null);
+                void startDelete(bulkDelete);
+              }}
             >
               Delete
             </button>
-            <button
-              data-initial-focus
-              disabled={busy}
-              onClick={() => setBulkDelete(null)}
-            >
+            <button data-initial-focus onClick={() => setBulkDelete(null)}>
               Cancel
             </button>
           </div>
@@ -1695,11 +1768,19 @@ export function Files({
           {dialog.kind === "delete" && (
             <>
               <p>It is deleted permanently; the server has no recycle bin.</p>
+              {admin && (
+                <p className="warning">
+                  You are deleting as administrator (root).
+                </p>
+              )}
               <div className="dialog-actions">
                 <button
                   className="danger"
                   disabled={busy}
-                  onClick={() => void deleteOne(dialog)}
+                  onClick={() => {
+                    setDialog(null);
+                    void startDelete([dialog.target]);
+                  }}
                 >
                   Delete
                 </button>

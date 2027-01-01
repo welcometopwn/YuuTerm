@@ -31,7 +31,6 @@ const schemes: Record<string, Exclude<Protocol, "Serial" | "Local">> = {
 const hostName = /^[A-Za-z0-9_](?:[A-Za-z0-9._-]{0,252})$/;
 const ipv6 = /^[0-9A-Fa-f:.]{2,45}$/;
 
-/** Parses a destination; `null` when the text is not one. */
 export function parseDestination(text: string): Destination | null {
   let rest = text.trim();
   if (!rest || rest.length > 300 || /[\s\u0000-\u001f\u007f]/.test(rest))
@@ -84,7 +83,6 @@ const same = (p: Profile, d: Destination) =>
   p.port === d.port &&
   p.username === d.username;
 
-/** The newest bookmark for exactly this destination. */
 export const findBookmark = (profiles: Profile[], d: Destination) =>
   profiles.filter((p) => same(p, d)).sort((a, b) => b.id - a.id)[0];
 
@@ -98,7 +96,6 @@ export function describe(d: Destination) {
   return `${user}${host}${port}`;
 }
 
-/** A new bookmark for the destination with the usual defaults. */
 export function quickProfile(d: Destination): Profile {
   const profile = blankProfile();
   profile.protocol = d.protocol;

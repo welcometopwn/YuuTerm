@@ -29,3 +29,34 @@ export function selectEntry(
   }
   return { selected: [name], anchor: name };
 }
+export const TYPE_AHEAD_MS = 1000;
+export class TypeAhead {
+  private text = "";
+  private at = -Infinity;
+  reset() {
+    this.text = "";
+  }
+  find(
+    names: string[],
+    current: string | null,
+    key: string,
+    now: number,
+  ): string | null | undefined {
+    if (now - this.at > TYPE_AHEAD_MS) this.text = "";
+    if (key === " " && !this.text) return undefined;
+    this.at = now;
+    this.text += key.toLowerCase();
+    const matching = (prefix: string) =>
+      names.filter((n) => n.toLowerCase().startsWith(prefix));
+    const first = [...this.text][0];
+    if ([...this.text].every((c) => c === first)) {
+      const matches = matching(first);
+      const index = current === null ? -1 : matches.indexOf(current);
+      return matches[(index + 1) % matches.length] ?? null;
+    }
+    const matches = matching(this.text);
+    return current !== null && matches.includes(current)
+      ? current
+      : (matches[0] ?? null);
+  }
+}

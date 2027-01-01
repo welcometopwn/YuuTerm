@@ -130,6 +130,9 @@ pub struct Profile {
     pub gateways: Vec<Gateway>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Proxy>,
+    /// Require this Windows WireGuard service before opening a network connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wireguard: Option<String>,
 }
 
 /// Where remote audio plays. Values match the Microsoft control's
@@ -518,8 +521,17 @@ impl Default for Profile {
             credential_id: String::new(),
             gateways: Vec::new(),
             proxy: None,
+            wireguard: None,
         }
     }
+}
+
+pub fn valid_tunnel(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_=+.-".contains(&b))
+        && !matches!(name, "." | "..")
 }
 
 impl Profile {
@@ -537,6 +549,11 @@ impl Profile {
 
     pub fn validate(&self) -> Result<(), &'static str> {
         session_icon::validate(&self.icon)?;
+        if self.wireguard.as_deref().is_some_and(|name| {
+            !valid_tunnel(name) || matches!(self.protocol, Protocol::Local | Protocol::Serial)
+        }) {
+            return Err("Invalid WireGuard tunnel for this session.");
+        }
         if !self.mac_address.is_empty() {
             wol::parse_mac(&self.mac_address)?;
         }

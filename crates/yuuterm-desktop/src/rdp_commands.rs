@@ -71,6 +71,7 @@ pub(super) async fn rdp_open(
     if profile.protocol != yuuterm_core::Protocol::Rdp {
         return Err("Not an RDP bookmark".into());
     }
+    crate::wireguard::require(&profile)?;
     let forward = ssh_gateways::prepare(&window, &state, &profile).await?;
     let parent = window.hwnd().map_err(|e| e.to_string())?.0 as usize;
     let (sender, receiver) = tokio::sync::oneshot::channel();

@@ -87,6 +87,7 @@ pub(crate) fn parse_probe(bytes: &[u8]) -> Result<Probe> {
 }
 
 pub const SIZES_LIMIT: usize = 1024 * 1024;
+pub const SIZES_DEADLINE: std::time::Duration = std::time::Duration::from_secs(1800);
 const SIZES_ROWS: usize = 20_000;
 /// Rows returned to the UI after sorting by size.
 const SIZES_SHOWN: usize = 5_000;

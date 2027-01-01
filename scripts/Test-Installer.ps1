@@ -5,6 +5,7 @@ $folder = Join-Path $root ('target/installer-test-' + (Get-Date -Format 'yyyyMMd
 $stage = Join-Path $folder 'cargo'
 $install = Join-Path $folder 'installed'
 $product = 'YuuTerm Installer Fixture'
+$helperParent = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) $product
 $key = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/$product"
 $manufacturerKey = "HKCU:/Software/welcometopwn/$product"
 $checks = [Collections.Generic.List[string]]::new()
@@ -32,7 +33,7 @@ function Run-Package([string]$path, [string[]]$arguments) {
 }
 Push-Location $root
 try {
-    foreach ($existing in @($key, $manufacturerKey,
+    foreach ($existing in @($key, $manufacturerKey, $helperParent,
         "HKLM:/Software/Microsoft/Windows/CurrentVersion/Uninstall/$product",
         (Join-Path ([Environment]::GetFolderPath('Programs')) "$product.lnk"),
         (Join-Path ([Environment]::GetFolderPath('Desktop')) "$product.lnk"))) {
@@ -119,8 +120,11 @@ try {
     $sentinels = @("$install/user-owned.txt", "$local/recovery.txt", "$roaming/preferences.txt")
     foreach ($path in $sentinels) { [IO.File]::WriteAllText($path, 'fixture-preserved-data') }
     Check ((Run-Package $setup @('/S', '/NS', "/D=$install")) -eq 0) 'same-version reinstallation succeeds after normal close'
+    New-Item -ItemType Directory "$helperParent/mcp" | Out-Null
+    foreach ($name in 'yuuterm-mcp.exe', 'replaced-fixture.exe') { [IO.File]::WriteAllText("$helperParent/mcp/$name", 'fixture-helper') }
     Check ((Run-Package $setup @('/P', '/UPDATE', '/NS', "/WAITPID=$pidBefore")) -eq 0) 'passive update restores the previous installation directory'
     Check ((Get-FileHash $installedApp).Hash -eq $sourceHash) 'passive update preserves the expected application'
+    Check (Test-Path "$helperParent/mcp/yuuterm-mcp.exe") 'passive update keeps the AI access helper'
     foreach ($path in $sentinels) { Check ([IO.File]::ReadAllText($path) -eq 'fixture-preserved-data') 'reinstallation preserves fixture-owned extra data' }
     Check ((Run-Package $uninstaller @('/S', "_?=$install")) -eq 0) 'silent uninstallation succeeds after normal close'
     # The NSIS uninstaller executes a temporary copy; allow its cleanup to settle.
@@ -128,6 +132,7 @@ try {
     while ((Test-Path $installedApp) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
     Check (-not (Test-Path $installedApp) -and -not (Test-Path $key)) 'uninstallation removes installed application and registration'
     Check ((Get-ChildItem $install -Filter '*.dll').Count -eq 0) 'uninstallation removes packaged runtime libraries'
+    Check (-not (Test-Path $helperParent)) 'uninstallation removes the AI access helper'
     Check (-not (Test-Path (Join-Path $install 'x11/bin/XWin.exe'))) 'uninstallation removes the bundled X server'
     foreach ($path in $sentinels) { Check ([IO.File]::ReadAllText($path) -eq 'fixture-preserved-data') 'uninstallation preserves fixture-owned extra data' }
     Check ((Get-FileHash $source).Hash -eq $sourceHash) 'supplied release remains unchanged'

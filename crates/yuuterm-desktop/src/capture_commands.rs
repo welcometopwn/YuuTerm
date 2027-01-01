@@ -8,6 +8,21 @@ use tauri::{State, WebviewWindow};
 use yuuterm_core::config::Preferences;
 
 #[tauri::command]
+pub(super) fn capture_chat_port(
+    window: WebviewWindow,
+    state: State<Backend>,
+) -> Result<u16, String> {
+    if capture_scope(window, state)? != "ai" {
+        return Err("AI fixture only".into());
+    }
+    let path = std::env::var_os("YUUTERM_CAPTURE_REPORT").ok_or("Missing report")?;
+    std::fs::read_to_string(std::path::PathBuf::from(path).with_file_name("client.json.port"))
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .ok_or("Missing loopback model".into())
+}
+
+#[tauri::command]
 pub(super) fn capture_trace(
     window: WebviewWindow,
     state: State<Backend>,
@@ -78,6 +93,7 @@ pub(super) fn capture_scope(
             | "popout"
             | "session-layout"
             | "qol"
+            | "ai"
             | "vnc"
             | "rdp"
             | "rdp-splits"
@@ -119,7 +135,7 @@ pub(super) fn capture_report(
     #[cfg(feature = "capture")]
     {
         if !lock(&state.config)?.fixture
-            || checks.len() > 128
+            || checks.len() > 256
             || checks.iter().any(|c| c.len() > 400)
         {
             return Err("Fixture only".into());
@@ -212,6 +228,51 @@ pub(super) fn capture_metrics(
     Ok(())
 }
 
+#[tauri::command]
+pub(super) fn capture_key_file(
+    window: WebviewWindow,
+    state: State<Backend>,
+    profile_id: u64,
+    gateway: bool,
+) -> Result<(), String> {
+    main_only(&window)?;
+    #[cfg(feature = "capture")]
+    {
+        let mut config = lock(&state.config)?;
+        if !config.fixture {
+            return Err("Isolated fixture only".into());
+        }
+        let file = std::env::var_os("YUUTERM_CAPTURE_PROFILE")
+            .map(|p| std::path::PathBuf::from(p).with_file_name("encrypted-key"))
+            .filter(|p| p.is_file())
+            .ok_or("Fixture key missing")?;
+        let profile = config
+            .prefs
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == profile_id)
+            .ok_or("Fixture bookmark missing")?;
+        profile.ssh.auth = yuuterm_core::SshAuth::KeyFile;
+        profile.ssh.key_file = file.to_string_lossy().into_owned();
+        profile.gateways.clear();
+        if gateway {
+            profile.gateways = vec![yuuterm_core::Gateway::Manual(yuuterm_core::ManualGateway {
+                host: profile.host.clone(),
+                port: profile.port,
+                username: profile.username.clone(),
+                auth: yuuterm_core::SshAuth::KeyFile,
+                key_file: profile.ssh.key_file.clone(),
+                ..Default::default()
+            })];
+        }
+        Ok(())
+    }
+    #[cfg(not(feature = "capture"))]
+    {
+        let _ = (state, profile_id, gateway);
+        Err("Fixture only".into())
+    }
+}
 #[tauri::command]
 pub(super) fn capture_bookmark_protocol(
     window: WebviewWindow,
@@ -310,6 +371,7 @@ pub(super) fn capture_still(
                     | "local-terminal"
                     | "local-readme"
                     | "qol"
+                    | "ai"
                     | "files"
                     | "file-navigation"
                     | "vnc-saved"
@@ -338,6 +400,7 @@ pub(super) fn capture_simulate_drop(
     state: State<Backend>,
     x: f64,
     y: f64,
+    folder: Option<bool>,
 ) -> Result<String, String> {
     main_only(&window)?;
     #[cfg(feature = "capture")]
@@ -348,10 +411,22 @@ pub(super) fn capture_simulate_drop(
         let dir = std::path::PathBuf::from(
             std::env::var_os("LOCALAPPDATA").ok_or("Fixture profile missing")?,
         );
-        let name = format!("yt-drop-{}.txt", std::process::id());
+        let folder = folder.unwrap_or(false);
+        let name = format!(
+            "yt-drop-{}{}",
+            std::process::id(),
+            if folder { "" } else { ".txt" }
+        );
         let file = dir.join(&name);
+        if folder {
+            std::fs::create_dir_all(file.join("inner")).map_err(|e| e.to_string())?;
+        }
         std::fs::write(
-            &file,
+            if folder {
+                file.join("inner/note.txt")
+            } else {
+                file.clone()
+            },
             b"dropped by the YuuTerm fixture
 ",
         )
@@ -367,7 +442,7 @@ pub(super) fn capture_simulate_drop(
     }
     #[cfg(not(feature = "capture"))]
     {
-        let _ = (state, x, y);
+        let _ = (state, x, y, folder);
         Err("Fixture only".into())
     }
 }

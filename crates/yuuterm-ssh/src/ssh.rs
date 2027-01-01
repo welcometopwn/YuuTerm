@@ -444,15 +444,12 @@ pub(crate) async fn run(
     let mut probe = crate::startup::Probe::new(state);
     let config = config(handler.options);
     let sftp_on_demand = handler.options.sftp_on_demand;
-    let gateways = connect_gateways(
-        route.hops,
-        profile.proxy.as_ref(),
-        route.proxy_credentials.as_ref(),
-        &handler,
-        state,
-        &wake,
-    )
-    .await?;
+    let dialer = Dialer {
+        proxy: profile.proxy.as_ref(),
+        credentials: route.proxy_credentials.as_ref(),
+        vpn: route.vpn.as_ref(),
+    };
+    let gateways = connect_gateways(route.hops, &dialer, &handler, state, &wake).await?;
     let total = gateways.len();
     let stream = match gateways.last() {
         None => None,
@@ -468,13 +465,7 @@ pub(crate) async fn run(
         None => {
             handshake(
                 &config,
-                crate::proxy::dial(
-                    profile.proxy.as_ref(),
-                    route.proxy_credentials.as_ref(),
-                    &profile.host,
-                    profile.port,
-                )
-                .await?,
+                dialer.connect(&profile.host, profile.port).await?,
                 handler,
             )
             .await?
@@ -536,6 +527,7 @@ pub(crate) async fn run(
     let sftp_state = state.clone();
     let sftp_wake = wake.clone();
     let sftp_connection = connection.clone();
+    let removed = file_tx.downgrade();
     if sftp_on_demand {
         state.send_modify(|s| {
             s.files_status = "SFTP connects when Files is opened".into();
@@ -546,8 +538,11 @@ pub(crate) async fn run(
     tasks.spawn(async move {
         let mut file_rx = file_rx;
         let mut wait_for_request = sftp_on_demand;
+        let mut switch: Option<crate::files::Switch> = None;
         loop {
-            let first = if wait_for_request {
+            let first = if switch.is_some() {
+                None
+            } else if wait_for_request {
                 match file_rx.recv().await {
                     Some(request) => Some(request),
                     None => return,
@@ -555,26 +550,52 @@ pub(crate) async fn run(
             } else {
                 None
             };
+            let (admin, reply, first) = match (switch.take(), first) {
+                (Some(switch), _) | (None, Some(crate::files::Request::Switch(switch))) => {
+                    (switch.admin, Some(switch.reply), None)
+                }
+                (None, first) => (None, None, first),
+            };
+            let elevated = admin.is_some();
+            let was_admin = sftp_state.borrow().files_admin;
             let result = async {
-                if first.is_some() {
+                if first.is_some() || reply.is_some() {
                     sftp_state.send_modify(|s| {
                         s.files_status = "Connecting SFTP…".into();
                         s.sftp_waiting = false;
                     });
                     sftp_wake();
                 }
-                let channel = tokio::time::timeout(
-                    Duration::from_secs(10),
-                    sftp_connection.channel_open_session(),
+                let channel = match admin {
+                    Some(channel) => channel,
+                    None => tokio::time::timeout(
+                        Duration::from_secs(10),
+                        sftp_connection.channel_open_session(),
+                    )
+                    .await
+                    .context("SFTP channel open timed out")??,
+                };
+                sftp_loop(
+                    (channel, elevated, reply),
+                    first,
+                    (&mut file_rx, &removed),
+                    &sftp_state,
+                    sftp_wake.clone(),
                 )
                 .await
-                .context("SFTP channel open timed out")??;
-                sftp_loop(channel, first, &mut file_rx, &sftp_state, sftp_wake.clone()).await
             }
             .await;
             match result {
                 Ok(SftpEnd::Closed) => return,
-                Ok(SftpEnd::Reset) => wait_for_request = true,
+                Ok(SftpEnd::Reset) => {
+                    wait_for_request = true;
+                    leave_admin(&sftp_state, &sftp_wake, "the last operation was stopped");
+                }
+                Ok(SftpEnd::Switch(next)) => switch = Some(next),
+                Err(e) if elevated || was_admin => {
+                    wait_for_request = true;
+                    leave_admin(&sftp_state, &sftp_wake, &format!("{e:#}"));
+                }
                 Err(e) => {
                     sftp_state.send_modify(|s| {
                         s.files_status = format!("SFTP unavailable: {e:#} · Listing is stale")
@@ -593,6 +614,7 @@ pub(crate) async fn run(
     let stats_slot = Arc::new(tokio::sync::Semaphore::new(1));
     // Set once the Linux sampler failed and the Windows one answered.
     let windows_host = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let assist_slots = Arc::new(tokio::sync::Semaphore::new(4));
     let probe_slot = Arc::new(tokio::sync::Semaphore::new(1));
     let mut folder_cancel: Option<tokio_util::sync::CancellationToken> = None;
     let mut exited = false;
@@ -669,10 +691,36 @@ pub(crate) async fn run(
                     tasks.spawn(async move {
                         let result = async {
                             let command = crate::tools::sizes_command(&path)?;
-                            let capture = exec_capture(&connection, &command, crate::tools::SIZES_LIMIT, Duration::from_secs(120), Some(&cancel)).await?;
+                            let capture = exec_capture(&connection, &command, crate::tools::SIZES_LIMIT, crate::tools::SIZES_DEADLINE, Some(&cancel)).await?;
                             crate::tools::parse_sizes(&path, &capture.data, capture.truncated)
                         }.await.map_err(|e: anyhow::Error| format!("{e:#}"));
                         let _ = reply.send(result);
+                    });
+                }
+                Some(Command::Assist { request, cancel, reply }) => {
+                    if let Ok(slot) = assist_slots.clone().try_acquire_owned() {
+                        let connection = connection.clone();
+                        tasks.spawn(async move {
+                            let _slot = slot;
+                            let result = crate::assist::run(&connection, request, &cancel).await.map_err(|e| format!("{e:#}"));
+                            let _ = reply.send(result);
+                        });
+                    } else { let _ = reply.send(Err("Too many requests at once; wait for one to finish".into())); }
+                }
+                Some(Command::AdminFiles { access, reply }) => {
+                    let connection = connection.clone();
+                    let files = file_tx.downgrade();
+                    tasks.spawn(async move {
+                        let admin = match access {
+                            Some(access) => match crate::admin::open(&connection, access).await {
+                                Ok(channel) => Some(channel),
+                                Err(e) => { let _ = reply.send(Err(format!("{e:#}"))); return; }
+                            },
+                            None => None,
+                        };
+                        if let Some(files) = files.upgrade() {
+                            let _ = files.send(crate::files::Request::Switch(crate::files::Switch { admin, reply })).await;
+                        }
                     });
                 }
                 Some(Command::CancelFolderSizes) => {
@@ -862,7 +910,7 @@ async fn exec_capture(
     result
 }
 
-async fn request_success(channel: &mut russh::Channel<client::Msg>) -> Result<()> {
+pub(crate) async fn request_success(channel: &mut russh::Channel<client::Msg>) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match channel.wait().await {
@@ -881,33 +929,70 @@ async fn request_success(channel: &mut russh::Channel<client::Msg>) -> Result<()
 enum SftpEnd {
     Closed,
     Reset,
+    Switch(crate::files::Switch),
 }
 
+fn leave_admin(state: &watch::Sender<Snapshot>, wake: &Wake, reason: &str) {
+    let left = state.send_if_modified(|s| {
+        let left = std::mem::take(&mut s.files_admin);
+        if left {
+            s.files_status = format!("Administrator mode ended: {reason}");
+        }
+        left
+    });
+    if left {
+        wake();
+    }
+}
+
+type SftpChannel = (
+    russh::Channel<client::Msg>,
+    bool,
+    Option<oneshot::Sender<Result<(), String>>>,
+);
+
 async fn sftp_loop(
-    mut channel: russh::Channel<client::Msg>,
+    (mut channel, admin, reply): SftpChannel,
     mut pending: Option<crate::files::Request>,
-    requests: &mut mpsc::Receiver<crate::files::Request>,
+    (requests, removed): (
+        &mut mpsc::Receiver<crate::files::Request>,
+        &mpsc::WeakSender<crate::files::Request>,
+    ),
     state: &watch::Sender<Snapshot>,
     wake: Wake,
 ) -> Result<SftpEnd> {
-    channel.request_subsystem(true, "sftp").await?;
-    request_success(&mut channel)
-        .await
-        .context("SFTP subsystem request failed")?;
-    let sftp = RawSftpSession::new_with_config(
+    if !admin {
+        channel.request_subsystem(true, "sftp").await?;
+        request_success(&mut channel)
+            .await
+            .context("SFTP subsystem request failed")?;
+    }
+    let sftp = Arc::new(RawSftpSession::new_with_config(
         channel.into_stream(),
         russh_sftp::client::Config {
             max_packet_len: 256 * 1024,
             request_timeout_secs: 10,
             ..Default::default()
         },
-    );
+    ));
     let version = sftp.init().await?;
+    state.send_modify(|s| s.files_admin = admin);
+    wake();
     let posix_rename = version.extensions.contains_key("posix-rename@openssh.com");
     // One read-only lookup per connection; unsupported/restricted servers retain IDs.
     let owners = crate::ownership::load(&sftp, "/etc/passwd").await;
     let groups = crate::ownership::load(&sftp, "/etc/group").await;
-    let mut next = pending.is_none().then(|| ".".to_owned());
+    let mut next = pending.is_none().then(|| {
+        let shown = state.borrow().path.clone();
+        if reply.is_some() && !shown.is_empty() {
+            shown
+        } else {
+            ".".to_owned()
+        }
+    });
+    if let Some(reply) = reply {
+        let _ = reply.send(Ok(()));
+    }
     'browse: while let Some(path) = match next.take() {
         Some(p) => Some(p),
         None => match match pending.take() {
@@ -937,6 +1022,47 @@ async fn sftp_loop(
                 }
                 continue 'browse;
             }
+            Some(crate::files::Request::Switch(switch)) => return Ok(SftpEnd::Switch(switch)),
+            Some(crate::files::Request::Removed(target)) => {
+                let path = state.borrow().path.clone();
+                let parent = target.rsplit_once('/').map_or("", |(parent, _)| parent);
+                let shown = path.trim_end_matches('/');
+                if shown == parent
+                    || shown == target
+                    || shown.starts_with(&format!("{}/", target.trim_end_matches('/')))
+                {
+                    Some(path)
+                } else {
+                    continue 'browse;
+                }
+            }
+            Some(crate::files::Request::Action {
+                action: crate::files::FileAction::Delete { path, recursive },
+                cancel,
+                reply,
+            }) => {
+                let sftp = sftp.clone();
+                let removed = removed.clone();
+                tokio::spawn(async move {
+                    let allowed = if admin {
+                        crate::admin::deletable(&path)
+                    } else {
+                        Ok(())
+                    };
+                    let outcome = match allowed {
+                        Ok(()) => crate::files::delete(&sftp, &path, recursive, &cancel).await,
+                        Err(e) => Err(e),
+                    };
+                    drop(sftp);
+                    if (outcome.is_ok() || recursive)
+                        && let Some(removed) = removed.upgrade()
+                    {
+                        let _ = removed.try_send(crate::files::Request::Removed(path));
+                    }
+                    let _ = reply.send(outcome.map_err(|e| format!("{e:#}")));
+                });
+                continue 'browse;
+            }
             Some(crate::files::Request::Action {
                 action,
                 cancel,
@@ -951,14 +1077,16 @@ async fn sftp_loop(
                     wake();
                 }
                 let changed = action.changes_remote();
-                // Whole directory trees get longer than single-file actions.
-                let limit = Duration::from_secs(
-                    if matches!(&action, crate::files::FileAction::DownloadTree { .. }) {
-                        1800
-                    } else {
-                        300
-                    },
+                let tree = matches!(
+                    &action,
+                    crate::files::FileAction::DownloadTree { .. }
+                        | crate::files::FileAction::UploadTree { .. }
                 );
+                let limit = if action.unbounded() {
+                    Duration::MAX
+                } else {
+                    Duration::from_secs(300)
+                };
                 let mut timed_out = false;
                 let outcome = tokio::select! {
                     biased;
@@ -967,7 +1095,7 @@ async fn sftp_loop(
                 };
                 let failed = outcome.is_err();
                 let status = match &outcome {
-                    Ok(result) => format!("Completed · {} bytes", result.bytes),
+                    Ok(_) => format!("{} entries", state.borrow().files.len()),
                     Err(e) => format!("{e:#}"),
                 };
                 if !quiet {
@@ -980,7 +1108,7 @@ async fn sftp_loop(
                 if cancel.is_cancelled() || timed_out {
                     return Ok(SftpEnd::Reset);
                 }
-                if changed && !failed {
+                if changed && (!failed || tree) {
                     Some(state.borrow().path.clone())
                 } else {
                     continue 'browse;
@@ -1121,7 +1249,7 @@ async fn read_directory(
 fn config(options: crate::SshOptions) -> Arc<client::Config> {
     Arc::new(client::Config {
         maximum_packet_size: 32768,
-        window_size: 1024 * 1024,
+        window_size: 4 * 1024 * 1024,
         channel_buffer_size: 16,
         keepalive_interval: (options.keepalive_secs > 0)
             .then(|| Duration::from_secs(options.keepalive_secs.into())),
@@ -1130,10 +1258,26 @@ fn config(options: crate::SshOptions) -> Arc<client::Config> {
     })
 }
 
+trait RemoteStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> RemoteStream for T {}
+struct Dialer<'a> {
+    proxy: Option<&'a yuuterm_core::Proxy>,
+    credentials: Option<&'a crate::ProxyCredentials>,
+    vpn: Option<&'a crate::vpn::Config>,
+}
+impl Dialer<'_> {
+    async fn connect(&self, host: &str, port: u16) -> Result<Box<dyn RemoteStream>> {
+        if let Some(vpn) = self.vpn {
+            return Ok(Box::new(vpn.connect(host, port).await?));
+        }
+        Ok(Box::new(
+            crate::proxy::dial(self.proxy, self.credentials, host, port).await?,
+        ))
+    }
+}
 async fn connect_gateways(
     hops: Vec<crate::Hop>,
-    proxy: Option<&yuuterm_core::Proxy>,
-    credentials: Option<&crate::ProxyCredentials>,
+    dialer: &Dialer<'_>,
     handler: &Handler,
     state: &watch::Sender<Snapshot>,
     wake: &Wake,
@@ -1168,12 +1312,7 @@ async fn connect_gateways(
             );
             let mut connection = match tunneled {
                 None => {
-                    handshake(
-                        &config,
-                        crate::proxy::dial(proxy, credentials, &hop.host, hop.port).await?,
-                        next,
-                    )
-                    .await?
+                    handshake(&config, dialer.connect(&hop.host, hop.port).await?, next).await?
                 }
                 Some(stream) => handshake(&config, stream, next).await?,
             };
@@ -1205,15 +1344,12 @@ pub(crate) async fn forward(
     wake: Wake,
     mut ready: Option<oneshot::Sender<()>>,
 ) -> Result<()> {
-    let gateways = connect_gateways(
-        route.hops,
-        profile.proxy.as_ref(),
-        route.proxy_credentials.as_ref(),
-        &handler,
-        state,
-        &wake,
-    )
-    .await?;
+    let dialer = Dialer {
+        proxy: profile.proxy.as_ref(),
+        credentials: route.proxy_credentials.as_ref(),
+        vpn: route.vpn.as_ref(),
+    };
+    let gateways = connect_gateways(route.hops, &dialer, &handler, state, &wake).await?;
     let last_gateway = gateways.last();
     if ready.is_none() {
         state.send_modify(|s| {
@@ -1236,12 +1372,10 @@ pub(crate) async fn forward(
                 let (mut local, peer) = accepted?;
                 if !peer.ip().is_loopback() || bridges.len() >= 4 { continue; }
                 local.set_nodelay(true)?;
-                trait RemoteStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
-                impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> RemoteStream for T {}
                 let mut remote: Box<dyn RemoteStream> = match last_gateway {
                     Some((last, label)) => Box::new(tunnel(last, &profile.host, profile.port).await
                         .map_err(|e| gateway_error(gateways.len()-1, label, e))?),
-                    None => Box::new(crate::proxy::dial(profile.proxy.as_ref(), route.proxy_credentials.as_ref(), &profile.host, profile.port).await?),
+                    None => dialer.connect(&profile.host,profile.port).await?,
                 };
                 if let Some(ready) = ready.take() { let _ = ready.send(()); }
                 bridges.spawn(async move {

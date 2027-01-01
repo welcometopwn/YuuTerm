@@ -154,6 +154,7 @@ fn encode(
     };
     let mut settings = prefs.clone();
     settings.profiles.clear();
+    settings.behavior.ai_access = false;
     settings.validate()?;
     let settings = Zeroizing::new(serde_json::to_vec(&settings).map_err(|_| INVALID)?);
     if settings.len() > session_transfer::MAX_BYTES {
@@ -743,6 +744,7 @@ mod tests {
         let mut prefs = Preferences::fresh();
         prefs.scrollback_lines = 100_000;
         prefs.behavior.command_notice_secs = 15;
+        prefs.behavior.ai_access = true;
         prefs.ssh_commands = vec![CommandCategory {
             name: "Tools".into(),
             hidden: false,
@@ -763,6 +765,7 @@ mod tests {
         assert!(settings.profiles.is_empty());
         assert_eq!(settings.ssh_commands, prefs.ssh_commands);
         assert_eq!(settings.rdp_commands, prefs.rdp_commands);
+        prefs.behavior.ai_access = false;
         assert_eq!(settings.behavior, prefs.behavior);
         assert_eq!(settings.scrollback_lines, 100_000);
     }

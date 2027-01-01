@@ -1,19 +1,17 @@
 //! Shared Windows credential-store boundary for SSH, RDP and VNC passwords.
 //! Only app-owned generic targets can be constructed. Secrets never cross IPC.
+pub(crate) mod dialog;
+use dialog::{Dialog, Kind};
 use sha2::{Digest, Sha256};
 use windows::{
     Win32::{
-        Foundation::{ERROR_CANCELLED, ERROR_LOGON_FAILURE, ERROR_NOT_FOUND, HWND},
+        Foundation::{ERROR_NOT_FOUND, HWND},
         Security::Credentials::{
-            CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PACK_GENERIC_CREDENTIALS,
-            CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CREDUI_INFOW,
-            CREDUIWIN_CHECKBOX, CREDUIWIN_GENERIC, CredDeleteW, CredFree,
-            CredPackAuthenticationBufferW, CredReadW, CredUIPromptForWindowsCredentialsW,
-            CredUnPackAuthenticationBufferW, CredWriteW,
+            CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+            CREDENTIALW, CredDeleteW, CredFree, CredReadW, CredWriteW,
         },
-        System::Com::CoTaskMemFree,
     },
-    core::{BOOL, HRESULT, PCWSTR, PWSTR},
+    core::{HRESULT, PCWSTR, PWSTR},
 };
 use yuuterm_core::Profile;
 use zeroize::{Zeroize, Zeroizing};
@@ -72,7 +70,61 @@ impl StorageIdentity {
         &self.0
     }
 }
+const VPN_PREFIX: &str = "YuuTerm/vpn/v1/";
+pub(crate) fn vpn_names() -> Result<Vec<String>, String> {
+    use windows::Win32::Security::Credentials::CredEnumerateW;
+    let filter: Vec<u16> = format!("{VPN_PREFIX}*")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let mut count = 0;
+    let mut entries = std::ptr::null_mut();
+    // Windows owns the filtered result and its strings until the single CredFree below.
+    unsafe {
+        if let Err(e) = CredEnumerateW(PCWSTR(filter.as_ptr()), None, &mut count, &mut entries) {
+            return if missing(&e) {
+                Ok(Vec::new())
+            } else {
+                Err(failure("VPN list", e))
+            };
+        }
+        let mut names = Vec::new();
+        if !entries.is_null() {
+            for ptr in std::slice::from_raw_parts(entries, count as usize) {
+                let Some(c) = ptr.as_ref() else { continue };
+                if !c.TargetName.is_null()
+                    && let Ok(target) = c.TargetName.to_string()
+                    && let Some(id) = target.strip_prefix(VPN_PREFIX)
+                    && yuuterm_core::valid_vpn_id(id)
+                {
+                    names.push(id.to_owned());
+                }
+                if !c.CredentialBlob.is_null()
+                    && c.CredentialBlobSize <= CRED_MAX_CREDENTIAL_BLOB_SIZE
+                {
+                    std::slice::from_raw_parts_mut(c.CredentialBlob, c.CredentialBlobSize as usize)
+                        .zeroize();
+                }
+            }
+            CredFree(entries.cast());
+        }
+        names.sort();
+        Ok(names)
+    }
+}
 impl Target {
+    pub(crate) fn for_vpn(id: &str) -> Result<Self, String> {
+        if !yuuterm_core::valid_vpn_id(id) {
+            return Err("Invalid VPN identifier".into());
+        }
+        Ok(Self(format!("{VPN_PREFIX}{id}")))
+    }
+    pub(crate) fn for_chat(endpoint: &str) -> Self {
+        Self(format!(
+            "YuuTerm/chat/v1/{}",
+            yuuterm_ssh::hex::lower(Sha256::digest(endpoint.as_bytes()))
+        ))
+    }
     /// Bind to the bookmark AND endpoint/account/protocol. Editing a destination
     /// or importing/copying to a new ID must not silently reuse an old password.
     pub fn for_profile(profile: &Profile, identity: &StorageIdentity) -> Result<Self, String> {
@@ -185,7 +237,6 @@ pub fn store(target: &Target, username: &str, secret: &Secret) -> Result<(), Str
     unsafe { CredWriteW(&credential, 0) }.map_err(|e| failure("write", e))
 }
 
-/// Returns the stored account name and secret.
 pub fn load(target: &Target) -> Result<Option<(String, Secret)>, String> {
     let name = target.wide();
     let mut pointer = std::ptr::null_mut();
@@ -230,7 +281,7 @@ pub fn mark_refused(profile_id: u64) {
         set.insert(profile_id);
     }
 }
-fn take_refused(profile_id: u64) -> bool {
+pub fn take_refused(profile_id: u64) -> bool {
     REFUSED.lock().is_ok_and(|mut set| set.remove(&profile_id))
 }
 
@@ -258,7 +309,7 @@ pub fn resolve(
 }
 
 /// The saved password of a bookmark, if any. Never opens a prompt.
-fn saved_credential(profile: &Profile, account: bool) -> Result<Option<Resolved>, String> {
+pub fn saved_credential(profile: &Profile, account: bool) -> Result<Option<Resolved>, String> {
     if profile.temporary {
         return Ok(None);
     }
@@ -345,43 +396,40 @@ pub fn resolve_for_account(
         result.username.clear();
     }
     if prompted.save {
-        let identity = if profile.credential_id.is_empty() {
-            let fresh = StorageIdentity::fresh()?;
-            result.new_identity = Some(fresh.as_local_metadata().to_owned());
-            fresh
-        } else {
-            StorageIdentity::from_local_metadata(&profile.credential_id)?
-        };
-        let target = Target::for_profile(profile, &identity)?;
-        store(&target, &result.username, &result.secret)?;
+        let (target, new_identity) = remember(profile, &result.username, &result.secret)?;
         result.saved = Some(target);
+        result.new_identity = new_identity;
     }
     Ok(Some(result))
 }
 
-/// Result of the native Windows credential prompt.
+pub fn remember(
+    profile: &Profile,
+    username: &str,
+    secret: &Secret,
+) -> Result<(Target, Option<String>), String> {
+    let (identity, created) = if profile.credential_id.is_empty() {
+        let fresh = StorageIdentity::fresh()?;
+        let created = fresh.as_local_metadata().to_owned();
+        (fresh, Some(created))
+    } else {
+        (
+            StorageIdentity::from_local_metadata(&profile.credential_id)?,
+            None,
+        )
+    };
+    let target = Target::for_profile(profile, &identity)?;
+    store(&target, username, secret)?;
+    Ok((target, created))
+}
+
 pub struct Prompted {
     pub username: String,
     pub secret: Secret,
     pub save: bool,
+    pub root: bool,
 }
 
-/// Native Windows Security prompt (CredUI) owned by `parent`, with a "Remember
-/// me" checkbox. Modal; must run on the parent's UI thread. The password never
-/// reaches the WebView. `None` when the user cancels.
-pub fn prompt(
-    parent: HWND,
-    caption: &str,
-    message: &str,
-    username: &str,
-    retry: bool,
-) -> Result<Option<Prompted>, String> {
-    prompt_with(parent, caption, message, username, retry, true, true)
-}
-
-/// The same native prompt without "Remember me", for secrets YuuTerm must not
-/// save (unsaved quick connections). With `account` false an empty user name is accepted and the
-/// password alone is used. `save` is always false in the result.
 pub fn prompt_once(
     parent: HWND,
     caption: &str,
@@ -401,125 +449,49 @@ fn prompt_with(
     remember: bool,
     account: bool,
 ) -> Result<Option<Prompted>, String> {
-    let caption: Vec<u16> = caption.encode_utf16().chain(Some(0)).collect();
-    let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-    let info = CREDUI_INFOW {
-        cbSize: size_of::<CREDUI_INFOW>() as u32,
-        hwndParent: parent,
-        pszMessageText: PCWSTR(message.as_ptr()),
-        pszCaptionText: PCWSTR(caption.as_ptr()),
-        ..Default::default()
-    };
-    // Prefill the account name only.
-    let user: Vec<u16> = username.encode_utf16().chain(Some(0)).collect();
-    let empty = [0u16];
-    let mut packed = Vec::new();
-    if !username.is_empty() {
-        let mut size = 0u32;
-        let _ = unsafe {
-            CredPackAuthenticationBufferW(
-                CRED_PACK_GENERIC_CREDENTIALS,
-                PCWSTR(user.as_ptr()),
-                PCWSTR(empty.as_ptr()),
-                None,
-                &mut size,
-            )
-        };
-        if size > 0 && size < 65536 {
-            packed = vec![0u8; size as usize];
-            if unsafe {
-                CredPackAuthenticationBufferW(
-                    CRED_PACK_GENERIC_CREDENTIALS,
-                    PCWSTR(user.as_ptr()),
-                    PCWSTR(empty.as_ptr()),
-                    Some(packed.as_mut_ptr()),
-                    &mut size,
-                )
-            }
-            .is_err()
-            {
-                packed.clear();
-            }
-        }
-    }
-    let mut package = 0u32;
-    let mut out = std::ptr::null_mut();
-    let mut out_size = 0u32;
-    let mut save = BOOL(0);
-    let status = unsafe {
-        CredUIPromptForWindowsCredentialsW(
-            Some(&info),
-            if retry { ERROR_LOGON_FAILURE.0 } else { 0 },
-            &mut package,
-            (!packed.is_empty()).then_some(packed.as_ptr().cast()),
-            packed.len() as u32,
-            &mut out,
-            &mut out_size,
-            remember.then_some(&mut save),
-            if remember {
-                CREDUIWIN_GENERIC | CREDUIWIN_CHECKBOX
-            } else {
-                CREDUIWIN_GENERIC
-            },
-        )
-    };
-    if status == ERROR_CANCELLED.0 {
-        return Ok(None);
-    }
-    if status != 0 || out.is_null() {
-        return Err(format!("Windows credential prompt failed ({status:#x})"));
-    }
-    // Own the CoTaskMem buffer: clear it before freeing.
-    struct Out(*mut std::ffi::c_void, u32);
-    impl Drop for Out {
-        fn drop(&mut self) {
-            unsafe {
-                std::slice::from_raw_parts_mut(self.0 as *mut u8, self.1 as usize).zeroize();
-                CoTaskMemFree(Some(self.0));
-            }
-        }
-    }
-    let out = Out(out, out_size);
-    let mut user = Zeroizing::new(vec![0u16; 514]);
-    let mut domain = Zeroizing::new(vec![0u16; 338]);
-    let mut password = Zeroizing::new(vec![0u16; 1281]);
-    let (mut user_len, mut domain_len, mut password_len) = (
-        user.len() as u32,
-        domain.len() as u32,
-        password.len() as u32,
-    );
-    unsafe {
-        CredUnPackAuthenticationBufferW(
-            CRED_PACK_GENERIC_CREDENTIALS,
-            out.0,
-            out.1,
-            Some(PWSTR(user.as_mut_ptr())),
-            &mut user_len,
-            Some(PWSTR(domain.as_mut_ptr())),
-            Some(&mut domain_len),
-            Some(PWSTR(password.as_mut_ptr())),
-            &mut password_len,
-        )
-    }
-    .map_err(|e| failure("prompt result", e))?;
-    let text = |buffer: &[u16]| {
-        let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
-        String::from_utf16(&buffer[..end]).map_err(|_| "Invalid credential text".to_string())
-    };
-    let username = text(&user)?;
-    let password = Zeroizing::new(text(&password)?);
-    if username.len() > 256
-        || username.chars().any(char::is_control)
-        || (account && username.trim().is_empty())
-    {
-        return Err("Enter a user name".into());
-    }
-    let secret = Secret::new(password.as_bytes().to_vec())?;
-    Ok(Some(Prompted {
+    Dialog {
+        caption,
+        message,
         username,
-        secret,
-        save: remember && save.as_bool(),
-    }))
+        remember,
+        kind: if account { Kind::Login } else { Kind::Password },
+        notice: if retry {
+            "The saved password was refused. Please try again."
+        } else {
+            ""
+        },
+    }
+    .show(parent)
+}
+
+pub(crate) async fn ask(
+    window: &tauri::WebviewWindow,
+    caption: String,
+    message: String,
+    kind: Kind,
+    remember: bool,
+    notice: String,
+) -> Result<Option<Prompted>, String> {
+    let parent = window.hwnd().map_err(|e| e.to_string())?.0 as usize;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            if !send.is_closed() {
+                let _ = send.send(
+                    Dialog {
+                        caption: &caption,
+                        message: &message,
+                        username: "",
+                        kind,
+                        remember,
+                        notice: &notice,
+                    }
+                    .show(HWND(parent as _)),
+                );
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    receive.await.map_err(|_| "Sign-in closed".to_string())?
 }
 
 pub fn forget(target: &Target) -> Result<(), String> {
@@ -533,8 +505,17 @@ pub fn forget(target: &Target) -> Result<(), String> {
 
 /// Changes that must not inherit a saved password. VNC authentication modes
 /// use separate credentials even when the destination and account are equal.
+pub fn same_vpn(a: &Profile, b: &Profile) -> bool {
+    a.proxy
+        .as_ref()
+        .filter(|p| p.kind == yuuterm_core::ProxyKind::Vpn)
+        == b.proxy
+            .as_ref()
+            .filter(|p| p.kind == yuuterm_core::ProxyKind::Vpn)
+}
 pub fn same_destination(a: &Profile, b: &Profile) -> bool {
-    a.protocol == b.protocol
+    same_vpn(a, b)
+        && a.protocol == b.protocol
         && a.host.eq_ignore_ascii_case(&b.host)
         && a.port == b.port
         && a.username == b.username

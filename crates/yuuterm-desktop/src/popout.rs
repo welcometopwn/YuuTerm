@@ -121,7 +121,7 @@ pub fn popout_report(
     Ok(())
 }
 
-fn popout_only(window: &WebviewWindow) -> Result<(), String> {
+pub fn popout_only(window: &WebviewWindow) -> Result<(), String> {
     if window.label().starts_with(PREFIX)
         && window
             .url()
@@ -140,7 +140,6 @@ fn valid_snapshot(snapshot: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The live session bound to this pop-out window.
 fn bound(state: &Backend, window: &WebviewWindow) -> Result<u64, String> {
     popout_only(window)?;
     let label = window.label();
@@ -411,7 +410,6 @@ pub fn popout_return(
     Ok(())
 }
 
-/// Main window: ask the pop-out of `id` to hand the session back.
 #[tauri::command]
 pub fn popout_recall(window: WebviewWindow, state: State<Backend>, id: u64) -> Result<(), String> {
     main_only(&window)?;
@@ -433,7 +431,6 @@ pub fn popout_recall(window: WebviewWindow, state: State<Backend>, id: u64) -> R
     }
 }
 
-/// Main window: the content handed back by the pop-out of `id`, once.
 #[tauri::command]
 pub fn popout_take_returned(
     window: WebviewWindow,
@@ -469,7 +466,6 @@ pub fn release(state: &Backend, label: &str, snapshot: Option<String>) {
     }
 }
 
-/// Closes the pop-out of a session that is being removed.
 pub fn close_for(app: &tauri::AppHandle, label: Option<String>) {
     if let Some(label) = label
         && let Some(window) = app.get_webview_window(&label)
@@ -479,7 +475,6 @@ pub fn close_for(app: &tauri::AppHandle, label: Option<String>) {
     }
 }
 
-/// Closes every pop-out (the main window is closing).
 pub fn close_all(app: &tauri::AppHandle) {
     for (label, window) in app.webview_windows() {
         if label.starts_with(PREFIX) {

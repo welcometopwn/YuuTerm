@@ -10,9 +10,12 @@ use yuuterm_core::{
     config::{self, Preferences},
 };
 use yuuterm_ssh::{Command, Engine, FileEntry, LiveSession, TrustPrompt};
+mod ai_access;
 mod capture_commands;
 #[cfg(feature = "capture")]
 mod capture_profiles;
+mod vpn;
+mod wireguard;
 #[cfg(feature = "capture")]
 use capture_profiles::{RDP_FIXTURE, local_fixture, rdp_fixture};
 pub mod credentials;
@@ -86,6 +89,7 @@ struct Session {
     first: bool,
     last_files: Option<Arc<Vec<FileEntry>>>,
     file_busy: Arc<Mutex<Option<file_ui::ActiveFile>>>,
+    delete_busy: Arc<Mutex<Option<file_ui::ActiveFile>>>,
     output_log: Option<output_log::OutputLog>,
     /// Saved SSH password used for this connection and the bookmark that owns
     /// it (an RDP bookmark for remote tools); forgotten if refused.
@@ -103,10 +107,12 @@ struct Config {
     fixture: bool,
 }
 struct Backend {
+    ai: ai_access::Access,
     vnc: vnc::DesktopVnc,
     engine: Engine,
     config: Mutex<Config>,
     sessions: Mutex<BTreeMap<u64, Session>>,
+    passphrases: Mutex<BTreeMap<u64, ssh_gateways::Passphrases>>,
     edits: Mutex<BTreeMap<u64, file_ui::Edit>>,
     edit_polling: tokio::sync::Mutex<()>,
     next_edit: std::sync::atomic::AtomicU64,
@@ -228,6 +234,7 @@ struct SessionMeta {
     path: String,
     files_status: String,
     sftp_waiting: bool,
+    files_admin: bool,
     connection_lost: bool,
     files: Option<Vec<FileEntry>>,
 }
@@ -533,13 +540,16 @@ fn backend() -> Result<Backend, Box<dyn std::error::Error>> {
     ) {
         config = local_fixture()?;
     }
+    credentials::dialog::apply_theme(&config.prefs);
     let engine = Engine::new(trust.clone())?;
     engine.set_options(ssh_options(&config.prefs.behavior));
     Ok(Backend {
+        ai: Default::default(),
         vnc: vnc::DesktopVnc::new(trust.with_file_name("vnc-pins.json")),
         engine,
         config: Mutex::new(config),
         sessions: Mutex::new(BTreeMap::new()),
+        passphrases: Mutex::new(BTreeMap::new()),
         edits: Mutex::new(BTreeMap::new()),
         edit_polling: tokio::sync::Mutex::new(()),
         next_edit: std::sync::atomic::AtomicU64::new(1),
@@ -568,6 +578,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 3 && args[1] == rdp_keys::HELPER_ARG {
         rdp_keys::run_helper(&args[2]);
+        return;
+    }
+    if ai_access::mcp::requested(&args) {
+        ai_access::mcp::run();
         return;
     }
     let workspace = workspaces::argument(&args);
@@ -620,6 +634,11 @@ fn main() {
             workspaces::attach(&window)?;
             single_instance::publish(&mut lease, &window)?;
             app.manage(lease);
+            let enabled = lock(&app.state::<Backend>().config)?
+                .prefs
+                .behavior
+                .ai_access;
+            ai_access::apply(app.handle(), enabled);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -723,6 +742,20 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            ai_access::chat::chat_send,
+            ai_access::chat::chat_key,
+            ai_access::chat::chat_models,
+            wireguard::wireguard_tunnel,
+            wireguard::wireguard_names,
+            vpn::vpn_names,
+            vpn::vpn_import,
+            vpn::vpn_remove,
+            ai_access::chat::chat_stop,
+            ai_access::ai_status,
+            ai_access::ai_share,
+            ai_access::ai_decide,
+            ai_access::ai_terminal_text,
+            ai_access::ai_helper,
             popout::popout_open,
             popout::popout_attach,
             popout::popout_poll,
@@ -760,6 +793,7 @@ fn main() {
             session_transfer::profiles_import_cancel,
             session_transfer::profiles_import_apply,
             session_sync::sync_status,
+            session_sync::sync_set_automatic,
             session_sync::sync_setup,
             session_sync::sync_sign_in,
             session_sync::sync_preview,
@@ -780,6 +814,8 @@ fn main() {
             rdp_commands::rdp_certificate_remembered,
             rdp_commands::rdp_forget_certificate,
             session_commands::rdp_tools_start,
+            session_commands::key_passphrase,
+            capture_commands::capture_key_file,
             profile_commands::save_profile,
             profile_commands::duplicate_profile,
             profile_commands::delete_profile,
@@ -812,12 +848,15 @@ fn main() {
             telnet_external_capture::capture_telnet_password,
             file_ui::files_download,
             file_ui::file_cancel,
+            file_ui::files_admin,
             file_ui::transfers::transfer_pick_uploads,
             file_ui::transfers::transfer_take_drop,
             file_ui::transfers::transfer_pick_folder,
             file_ui::transfers::transfer_run,
             file_ui::transfers::transfer_progress,
             file_ui::transfers::transfer_forget,
+            file_ui::drag_out::drag_out,
+            file_ui::drag_out::drag_out_ready,
             file_ui::edit_open,
             file_ui::edit_list,
             file_ui::edit_recoverable,
@@ -839,6 +878,7 @@ fn main() {
             capture_commands::capture_scope,
             capture_commands::capture_report,
             capture_commands::capture_still,
+            capture_commands::capture_chat_port,
             capture_commands::capture_metrics
         ])
         .build(tauri::generate_context!())

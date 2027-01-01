@@ -20,7 +20,16 @@ fn read(path: &str) -> Result<Zeroizing<String>> {
 fn needs_passphrase(encoded: &str, error: &Error) -> bool {
     // Encrypted PKCS#8 fails to parse without a passphrase instead of
     // reporting KeyIsEncrypted.
-    matches!(error, Error::KeyIsEncrypted) || encoded.contains("BEGIN ENCRYPTED PRIVATE KEY")
+    matches!(error, Error::KeyIsEncrypted)
+        || encoded.contains("BEGIN ENCRYPTED PRIVATE KEY")
+        || encrypted_putty_key(encoded)
+}
+
+fn encrypted_putty_key(encoded: &str) -> bool {
+    ["PuTTY-User-Key-File-2:", "PuTTY-User-Key-File-3:"]
+        .iter()
+        .any(|header| encoded.starts_with(header))
+        && encoded.lines().any(|line| line == "Encryption: aes256-cbc")
 }
 
 pub fn encrypted(path: &str) -> bool {
@@ -29,15 +38,17 @@ pub fn encrypted(path: &str) -> bool {
     })
 }
 
+pub fn unlocks(path: &str, passphrase: &str) -> Result<bool> {
+    Ok(!passphrase.is_empty() && load(path, Some(passphrase))?.is_some())
+}
+
 pub(crate) fn load(path: &str, passphrase: Option<&str>) -> Result<Option<PrivateKey>> {
     let encoded = read(path)?;
     match decode_secret_key(&encoded, None) {
         Ok(key) => Ok(Some(key)),
         Err(e) if needs_passphrase(&encoded, &e) => {
             let Some(passphrase) = passphrase.filter(|p| !p.is_empty()) else {
-                anyhow::bail!(
-                    "The private key is encrypted and no passphrase was entered; for gateways, load it into the Windows agent"
-                );
+                anyhow::bail!("The private key is encrypted and no passphrase was entered");
             };
             Ok(decode_secret_key(&encoded, Some(passphrase)).ok())
         }
@@ -90,6 +101,38 @@ mod tests {
         assert!(load(&path, None).is_err());
         assert!(load(&path, Some("wrong")).unwrap().is_none());
         assert!(load(&path, Some("secret")).unwrap().is_some());
+        assert!(unlocks(&path, "secret").unwrap());
+        assert!(!unlocks(&path, "wrong").unwrap());
+        assert!(!unlocks(&path, "").unwrap());
+    }
+
+    #[test]
+    fn encrypted_putty_keys_ask_for_a_passphrase() {
+        for version in [2, 3] {
+            for ending in ["\n", "\r\n"] {
+                let key = |encryption: &str| {
+                    [
+                        &format!("PuTTY-User-Key-File-{version}: ssh-ed25519"),
+                        &format!("Encryption: {encryption}"),
+                        "Comment: test",
+                        "",
+                    ]
+                    .join(ending)
+                };
+                let path = file("encrypted.ppk", &key("aes256-cbc"));
+                assert!(encrypted(&path));
+                assert!(
+                    load(&path, None)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("no passphrase was entered")
+                );
+                assert!(load(&path, Some("wrong")).unwrap().is_none());
+                let path = file("plain.ppk", &key("none"));
+                assert!(!encrypted(&path));
+                assert!(load(&path, None).is_err());
+            }
+        }
     }
 
     #[test]

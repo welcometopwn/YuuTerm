@@ -495,6 +495,16 @@ dialog.preferences .settings-panels > [role="tabpanel"]:not([hidden]) {
   padding: 14px 0;
   border-bottom: 1px solid var(--divider);
 }
+.preferences .about-panel :is(dt, dd) {
+  display: flex;
+  align-items: center;
+}
+.preferences .about-panel dd > span {
+  margin-left: 5px;
+}
+.preferences .about-panel dd > span + button {
+  margin: -6px 0 -6px 14px;
+}
 .preferences .about-panel dd {
   padding-left: 24px;
 }
@@ -824,4 +834,78 @@ dialog.session-editor #session-panel-connection:has(.remote-desktop) {
 }
 .session-editor .rdp-shortcuts input[type="checkbox"] {
   justify-self: end;
+}
+.network-settings details > .form-row {
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+.network-settings details > .form-row input {
+  flex: 1;
+  min-width: 0;
+}
+.network-settings details > .form-row button {
+  flex: none;
+  white-space: nowrap;
+  margin-left: auto;
+}
+.network-settings summary,
+.chat-keys summary {
+  cursor: pointer;
+}
+.network-settings > .chat-shares {
+  margin: 8px 0;
+}
+.vpn-picker {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.session-editor .vpn-picker > label {
+  margin-block: 0;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.vpn-picker .vpn-empty {
+  flex: 1 1 160px;
+  min-width: 0;
+  align-self: center;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.vpn-picker > button {
+  min-height: 34px;
+}
+
+.route-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--side);
+}
+.session-editor .route-options button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  color: var(--muted);
+  border: 1px solid transparent;
+  background: transparent;
+}
+.session-editor .route-options button:hover {
+  color: var(--text);
+  background: var(--tint);
+}
+.session-editor .route-options button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--tint);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.network-settings details {
+  margin-top: 14px;
 }

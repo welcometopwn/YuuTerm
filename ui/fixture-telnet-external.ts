@@ -3,7 +3,7 @@ import { terminalText } from "./fixture-terminals";
 import type { Bootstrap } from "./types";
 
 // Synthetic DOM/xterm input in the actual native app, against a real telnetd.
-// No password is read by this module. The host runner answers native CredUI.
+// No password is read by this module. The host runner answers the native YuuTerm dialog.
 export async function checkTelnetExternal(ids: number[], checks: string[]) {
   const profile = (await invoke<Bootstrap>("bootstrap")).prefs.profiles[0];
   await (

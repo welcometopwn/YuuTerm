@@ -16,10 +16,11 @@ import {
 } from "./command-watch";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
-import { WebglAddon } from "@xterm/addon-webgl";
+import { TerminalWebglAddon } from "./terminal-webgl";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { ArrowUp, ArrowDown, ExternalLink, X } from "lucide-react";
@@ -38,6 +39,7 @@ const xtermCursor = (style?: CursorStyle) =>
   style === "Underline" ? "underline" : style === "Bar" ? "bar" : "block";
 import { terminalHighlighting } from "./terminal-highlighting";
 import { TelnetLineInput } from "./TelnetLineInput";
+import { terminalTail } from "./ai-access";
 import { fixtureTerminals } from "./fixture-terminals";
 import "@xterm/xterm/css/xterm.css";
 import { requiresPasteConfirmation, layoutForKey } from "./input-policy";
@@ -210,7 +212,7 @@ export function TerminalPane(props: Props) {
     // context, or when it is lost, xterm falls back to the DOM renderer.
     if (current.current.gpu) {
       try {
-        const gpu = new WebglAddon();
+        const gpu = new TerminalWebglAddon();
         gpu.onContextLoss(() => {
           gpu.dispose();
           element.dataset.renderer = "dom";
@@ -357,6 +359,22 @@ export function TerminalPane(props: Props) {
       },
     };
     if (current.current.handOff) current.current.handOff.current = handOff;
+    const aiReads = listen<{
+      request: number;
+      window: string;
+      id: number | null;
+      lines: number;
+    }>("ai-terminal-read", ({ payload }) => {
+      if (
+        payload.window !== getCurrentWindow().label ||
+        (!popout && payload.id !== id)
+      )
+        return;
+      void invoke("ai_terminal_text", {
+        request: payload.request,
+        text: terminalTail(term.buffer.active, payload.lines),
+      }).catch(fail);
+    });
     const fail = (e: unknown) => {
       if (!stopped) current.current.onError(String(e));
     };
@@ -692,6 +710,7 @@ export function TerminalPane(props: Props) {
     };
     return () => {
       stopped = true;
+      void aiReads.then((unlisten) => unlisten()).catch(() => {});
       clearTimeout(askTimer);
       bell.dispose();
       handOff.resume();
@@ -974,6 +993,20 @@ export function TerminalPane(props: Props) {
                     .catch(current.current.onError);
                 },
               },
+              ...(getCurrentWindow().label === "main" && term.hasSelection()
+                ? [
+                    {
+                      label: "Add to chat",
+                      run: () => {
+                        window.dispatchEvent(
+                          new CustomEvent("open-chat", {
+                            detail: term.getSelection(),
+                          }),
+                        );
+                      },
+                    },
+                  ]
+                : []),
               { label: "Select all", run: () => term.selectAll() },
               { label: "Find in terminal", run: openFind },
               ...(current.current.transport === "popout" ||

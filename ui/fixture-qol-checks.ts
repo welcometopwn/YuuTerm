@@ -2,6 +2,44 @@ import { invoke } from "@tauri-apps/api/core";
 import { normalizeIcon } from "./icon-normalization";
 import type { Bootstrap } from "./types";
 
+async function checkKeyPassphrase(
+  until: (p: () => boolean | Promise<boolean>, label: string) => Promise<void>,
+  checks: string[],
+) {
+  const pane = () =>
+    document.querySelector<HTMLElement>('.pane[data-profile-id="1"]')!;
+  const connect = async () => {
+    await until(
+      () => !!pane().querySelector("button.connect"),
+      "Session with an encrypted key can connect",
+    );
+    pane().querySelector<HTMLButtonElement>("button.connect")!.click();
+  };
+  await invoke("capture_key_file", { profileId: 1, gateway: false });
+  await invoke("session_disconnect", { id: Number(pane().dataset.liveId) });
+  await connect();
+  await until(
+    () => pane().textContent?.includes("Private-key authentication") ?? false,
+    "The unlocked key was offered to the server",
+  );
+  if (await invoke<boolean>("key_passphrase", { profileId: 1, tools: false }))
+    throw Error("Cancelled key prompt reported success");
+  checks.push(
+    "Encrypted key unlocks through the native dialog and cancellation stops a retry",
+  );
+  await invoke("capture_key_file", { profileId: 1, gateway: true });
+  await connect();
+  await until(
+    () =>
+      /Gateway 1 .*Private-key authentication/.test(pane().textContent ?? ""),
+    "The unlocked gateway key was offered to the gateway",
+  );
+  await invoke("capture_key_file", { profileId: 1, gateway: false });
+  checks.push(
+    "Encrypted gateway key asks in YuuTerm and one passphrase covers the same key",
+  );
+}
+
 export async function checkQol(
   _ids: number[],
   until: (p: () => boolean | Promise<boolean>, label: string) => Promise<void>,
@@ -317,7 +355,25 @@ export async function checkQol(
     "Terminal viewport is transparent over the theme-colored host (no black strip)",
   );
 
-  click("Show remote files");
+  const filesButton = () =>
+    document.querySelector<HTMLButtonElement>(
+      '[aria-label="Show remote files"]',
+    )!;
+  const filesShown = () =>
+    filesButton().getAttribute("aria-pressed") === "true";
+  const showFiles = () => {
+    if (!filesShown()) filesButton().click();
+  };
+  showFiles();
+  await until(filesShown, "Files button shows the remote files");
+  filesButton().click();
+  await until(
+    () =>
+      !filesShown() &&
+      !!document.querySelector('[aria-label="Find a session"]'),
+    "Files button returns to the sessions when files are already shown",
+  );
+  showFiles();
   const path = () =>
     document.querySelector<HTMLInputElement>('[aria-label="Remote path"]')!;
   const liveId = () => Number(pane().dataset.liveId);
@@ -410,17 +466,16 @@ export async function checkQol(
     "Two files download in one batch",
   );
   await until(
-    () => document.querySelectorAll(".transfer-done").length === 2,
-    "Both real SFTP downloads finish in the queue",
+    () => !document.querySelector(".transfer-queue"),
+    "Finished downloads leave the transfer list on their own",
   );
+  const status = document.querySelector(".file-status")!.textContent!;
+  if (!/^\d+ entries/.test(status))
+    throw new Error(`Unexpected file status after a download: ${status}`);
+  checks.push("The file status returns to the entry count after a download");
   await new Promise((resolve) => setTimeout(resolve, 300));
   await invoke("capture_still", { name: "transfer-queue" });
   await new Promise((resolve) => setTimeout(resolve, 450));
-  button("Clear done", ".transfer-queue").click();
-  await until(
-    () => !document.querySelector(".transfer-queue"),
-    "Completed downloads can be cleared",
-  );
   const { transfers } = await import("./transfer-queue");
   const destination = await invoke<{ token: number }>("transfer_pick_folder", {
     id: liveId(),
@@ -442,24 +497,68 @@ export async function checkQol(
   click("Upload file");
   await until(
     () =>
-      !!document.querySelector(".transfer-done") &&
+      transfers.forLive(liveId()).length === 1 &&
       !!document.querySelector('[aria-label="Actions for retry-test.txt"]'),
     "A queued upload creates the missing file over SFTP",
   );
+  const failedKey = transfers.forLive(liveId())[0].key;
   click("Retry retry-test.txt");
+  const [retried] = await transfers.settled([failedKey]);
   await until(
     () =>
-      document.querySelectorAll(".transfer-done").length === 2 &&
-      transfers
-        .forLive(liveId())
-        .every((t) => t.bytes === 33000 && t.speed > 0),
+      retried.state === "done" && retried.bytes === 33000 && retried.speed > 0,
     "Manual retry downloads the uploaded bytes with measured speed",
   );
   document.querySelector<HTMLElement>(".file-list")!.scrollLeft = 0;
   await new Promise((resolve) => setTimeout(resolve, 300));
   await invoke("capture_still", { name: "queue-retry" });
   await new Promise((resolve) => setTimeout(resolve, 450));
-  button("Clear done", ".transfer-queue").click();
+  let draggedFolder = false;
+  const stopWatching = transfers.subscribe(() => {
+    draggedFolder ||= transfers
+      .forLive(liveId())
+      .some((t) => t.name === "logs" && t.state === "done");
+  });
+  document
+    .querySelector('.file-row[data-name="logs"] button')!
+    .dispatchEvent(
+      new DragEvent("dragstart", { bubbles: true, cancelable: true }),
+    );
+  await until(
+    () => draggedFolder,
+    "Dragging a folder to a Windows folder downloads it with its content",
+  );
+  stopWatching();
+  await new Promise((r) => setTimeout(r, 500));
+  if (document.querySelector(".app-notice.error"))
+    throw new Error(
+      `Drag failed: ${document.querySelector(".app-notice.error")!.textContent}`,
+    );
+  const area = document.querySelector(".file-list")!.getBoundingClientRect();
+  const folder = await invoke<string>("capture_simulate_drop", {
+    x: (area.left + 20) * window.devicePixelRatio,
+    y: (area.top + 60) * window.devicePixelRatio,
+    folder: true,
+  });
+  await until(
+    () =>
+      !document.querySelector(".transfer-queue") &&
+      !!document.querySelector(`[aria-label="Actions for ${folder}"]`),
+    "A dropped local folder uploads over SFTP",
+  );
+  await invoke("file_action", {
+    id: liveId(),
+    action: { kind: "properties", path: `/fixture/${folder}/inner/note.txt` },
+  });
+  checks.push("The uploaded folder contains its nested file");
+  await invoke("file_action", {
+    id: liveId(),
+    action: { kind: "delete", path: `/fixture/${folder}`, recursive: true },
+  });
+  await until(
+    () => !document.querySelector(`[aria-label="Actions for ${folder}"]`),
+    "The uploaded test folder is removed again",
+  );
   pick("qol-a.txt");
   pick("qol-b.txt", { shiftKey: true });
   await until(
@@ -526,16 +625,151 @@ export async function checkQol(
   await until(
     () =>
       document
-        .querySelector('dialog [role="alert"]')
-        ?.textContent?.includes("folder was kept") ?? false,
+        .querySelector(".app-notice")
+        ?.textContent?.includes("Deleted 0 items · 2 kept") ?? false,
     "Declining the prompt stops the deletion batch and keeps the folder",
   );
   if (!document.querySelector('[aria-label="Actions for qol-folder"]'))
     throw new Error("Deletion continued after a failed item");
-  button("Cancel").click();
   await until(
     () => !document.querySelector("dialog[open]"),
-    "Failed batch can be dismissed with remaining files retained",
+    "A declined batch leaves no dialog open",
+  );
+  const act = (kind: string, path: string, name: string) =>
+    invoke("file_action", { id: liveId(), action: { kind, path, name } });
+  await act("mkdir", "/fixture", "slow-delete");
+  for (let n = 0; n < 36; n++)
+    await act("create", "/fixture/slow-delete", `${n}.txt`);
+  await until(
+    () => !!document.querySelector('[aria-label="Actions for slow-delete"]'),
+    "A folder with slow deletions is listed",
+  );
+  pick("slow-delete");
+  await until(
+    () => selectedNames() === "slow-delete",
+    "The slow folder is selected",
+  );
+  click("Delete selected items");
+  await until(() => !!button("Delete"), "Folder deletion asks first");
+  button("Delete").click();
+  await until(
+    () => !!document.querySelector(prompt),
+    "The full folder asks before it is deleted",
+  );
+  button("Delete everything", prompt).click();
+  await until(
+    () =>
+      !document.querySelector("dialog[open]") &&
+      !!document.querySelector(".delete-queue") &&
+      !!document.querySelector(".file-row.file-deleting"),
+    "Deleting continues in the file browser without a dialog",
+  );
+  await new Promise((r) => setTimeout(r, 250));
+  await invoke("capture_still", { name: "delete-background" });
+  await new Promise((r) => setTimeout(r, 450));
+  document
+    .querySelector('.file-row[data-name="logs"] button')!
+    .dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  await until(
+    () =>
+      path().value === "/fixture/logs" &&
+      !!document.querySelector(".delete-queue"),
+    "Another folder opens while the deletion is still running",
+  );
+  await invoke("session_browse", { id: liveId(), path: "/fixture" });
+  await until(
+    () =>
+      path().value === "/fixture" &&
+      !document.querySelector(".delete-queue") &&
+      !document.querySelector('[aria-label="Actions for slow-delete"]'),
+    "The finished deletion disappears from the refreshed listing",
+  );
+  const names = () =>
+    Array.from(
+      document.querySelectorAll<HTMLElement>(".file-row[data-name]"),
+    ).map((e) => e.dataset.name);
+  const openFolder = (name: string) =>
+    document
+      .querySelector(`.file-row[data-name="${name}"] button`)!
+      .dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  const adminOn = () =>
+    document
+      .querySelector('[aria-label="Files as administrator"]')
+      ?.getAttribute("aria-pressed") === "true";
+  await act("mkdir", "/fixture", "locked");
+  await until(() => names().includes("locked"), "A locked folder is listed");
+  pick("locked");
+  await until(() => selectedNames() === "locked", "It is selected");
+  click("Delete selected items");
+  await until(() => !!button("Delete"), "Its deletion asks first");
+  button("Delete").click();
+  await until(
+    () => !!button("Delete as administrator", ".delete-queue"),
+    "A denied deletion offers the administrator",
+  );
+  openFolder("locked");
+  await until(
+    () => !!button("Work as administrator", ".admin-files"),
+    "A folder that cannot be opened offers the administrator",
+  );
+  await new Promise((r) => setTimeout(r, 300));
+  await invoke("capture_still", { name: "files-denied" });
+  await new Promise((r) => setTimeout(r, 1500));
+  button("Work as administrator", ".admin-files").click();
+  await until(
+    () => !document.querySelector("dialog[open]") && adminOn(),
+    "The file browser works as administrator",
+  );
+  openFolder("locked");
+  await until(
+    () => path().value === "/fixture/locked",
+    "The locked folder opens as administrator",
+  );
+  await act("create", "/fixture/locked", "app.log");
+  await until(
+    () => names().includes("app.log"),
+    "A file is created there as administrator",
+  );
+  await new Promise((r) => setTimeout(r, 300));
+  await invoke("capture_still", { name: "files-admin" });
+  await new Promise((r) => setTimeout(r, 1500));
+  await invoke("session_browse", { id: liveId(), path: "/fixture" });
+  await until(() => names().includes("locked"), "The parent is shown again");
+  button("Delete as administrator", ".delete-queue").click();
+  await until(
+    () => !!document.querySelector(prompt),
+    "The full folder still asks as administrator",
+  );
+  button("Delete everything", prompt).click();
+  await until(
+    () =>
+      !document.querySelector(".delete-queue") && !names().includes("locked"),
+    "The locked folder is deleted as administrator",
+  );
+  click("Files as administrator");
+  await until(() => !adminOn(), "Administrator mode can be turned off");
+  checks.push(
+    "Files open, are created and deleted as administrator after the password",
+  );
+  const press = (key: string) =>
+    (document.activeElement?.closest(".file-list")
+      ? document.activeElement
+      : document.querySelector(".file-list")!
+    ).dispatchEvent(
+      new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+    );
+  press("l");
+  await until(
+    () =>
+      selectedNames() === "logs" &&
+      document.activeElement?.closest<HTMLElement>(".file-row")?.dataset
+        .name === "logs",
+    "Typing a letter jumps to the first matching entry",
+  );
+  press("x");
+  await until(
+    () => selectedNames() === "logs",
+    "Typing without a match keeps the selection",
   );
   document
     .querySelector(".file-row button")!
@@ -682,7 +916,6 @@ export async function checkQol(
   if (visible() !== before)
     throw new Error("Clicking a visible tab rearranged the panes");
   checks.push("Visible tabs keep their panes when clicked");
-  // The pane switcher swaps two visible sessions.
   const order = () =>
     document.querySelector<HTMLElement>(".workspace")!.dataset.panes!;
   const swapBefore = order().split(",");
@@ -723,7 +956,7 @@ export async function checkQol(
   if (pane().style.gridColumn !== "1")
     throw new Error("Closing a split tab moved the other pane's session");
   pane().querySelector<HTMLButtonElement>(".pane-title")!.click();
-  click("Show remote files");
+  showFiles();
   await until(
     () => path()?.value === "/fixture",
     "Final capture shows toolbar and active files beside the right pane",
@@ -776,4 +1009,7 @@ export async function checkQol(
   await chooseTheme("catppuccin-mocha");
   const { checkBehavior } = await import("./fixture-behavior-checks");
   await checkBehavior(until, checks);
+  await chooseTheme("nord");
+  await checkKeyPassphrase(until, checks);
+  await chooseTheme("catppuccin-mocha");
 }

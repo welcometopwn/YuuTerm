@@ -297,15 +297,18 @@ export async function checkRdpFixture(applyLayout: (n: number) => void) {
         20000,
       );
       await until(async () => {
-        const item = document.querySelector(".rdp-tools .transfer-done");
+        const item = document.querySelector(
+          `.rdp-tools .file-row[data-name="${dropped}"]`,
+        );
         const b = (await status()).bounds;
-        if (!item || !b || !item.textContent?.includes(dropped)) return false;
+        if (!item || !b || document.querySelector(".rdp-tools .transfer-queue"))
+          return false;
         const row = item.getBoundingClientRect();
         return (
           row.height > 0 &&
           Math.round(row.left * window.devicePixelRatio) >= b.x + b.width
         );
-      }, "The completed upload is visible beside the native RDP desktop");
+      }, "The uploaded file is visible beside the native RDP desktop");
       button("Close remote tools")!.click();
       await until(
         () => !document.querySelector(".rdp-tools"),
@@ -847,7 +850,6 @@ export async function checkQuickConnect(
       5000,
     );
     type("");
-    // Delete the TELNET bookmark through the session menu.
     const press = (label: string) =>
       [...document.querySelectorAll<HTMLButtonElement>("button")]
         .find((b) => b.textContent?.trim() === label)

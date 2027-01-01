@@ -431,6 +431,7 @@ mod tests {
             files: Arc::new(Vec::new()),
             files_status: "Unavailable".into(),
             sftp_waiting: false,
+            files_admin: false,
             connection_lost: false,
             transfer: None,
         })

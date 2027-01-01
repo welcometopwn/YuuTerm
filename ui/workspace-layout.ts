@@ -56,6 +56,8 @@ export function clampSplit(
 export interface WorkspaceLayout {
   version: 1;
   sidebarWidth: number;
+  sidebarNarrowWidth: number;
+  sidebarWideWidth: number;
   sidebarOpen: boolean;
   toolsWidth: number;
   columns: FileColumn[];
@@ -67,6 +69,8 @@ export function defaultWorkspaceLayout(): WorkspaceLayout {
   return {
     version: 1,
     sidebarWidth: 248,
+    sidebarNarrowWidth: 248,
+    sidebarWideWidth: 740,
     sidebarOpen: true,
     toolsWidth: 340,
     columns: fileColumns.map((column) => column.key),
@@ -95,6 +99,18 @@ export function normalizeWorkspaceLayout(value: unknown): WorkspaceLayout {
   }
   if (typeof raw.sidebarWidth === "number" && Number.isFinite(raw.sidebarWidth))
     defaults.sidebarWidth = Math.max(200, Math.min(3000, raw.sidebarWidth));
+  if (
+    typeof raw.sidebarNarrowWidth === "number" &&
+    raw.sidebarNarrowWidth >= 200 &&
+    raw.sidebarNarrowWidth < SIDEBAR_WIDE_FROM
+  )
+    defaults.sidebarNarrowWidth = raw.sidebarNarrowWidth;
+  if (
+    typeof raw.sidebarWideWidth === "number" &&
+    raw.sidebarWideWidth >= SIDEBAR_WIDE_FROM &&
+    raw.sidebarWideWidth <= 3000
+  )
+    defaults.sidebarWideWidth = raw.sidebarWideWidth;
   if (typeof raw.toolsWidth === "number" && Number.isFinite(raw.toolsWidth))
     defaults.toolsWidth = toolsWidth(raw.toolsWidth);
   if (typeof raw.sidebarOpen === "boolean")
@@ -114,6 +130,26 @@ export function normalizeWorkspaceLayout(value: unknown): WorkspaceLayout {
     defaults.sort = { column: sort.column, direction: sort.direction };
   defaults.splits = normalizeSplitRatios(raw.splits);
   return defaults;
+}
+export const SIDEBAR_WIDE_FROM = 500;
+export function toggleSidebarWidth(
+  layout: WorkspaceLayout,
+): Pick<
+  WorkspaceLayout,
+  "sidebarWidth" | "sidebarNarrowWidth" | "sidebarWideWidth"
+> {
+  const { sidebarWidth, sidebarNarrowWidth, sidebarWideWidth } = layout;
+  return sidebarWidth >= SIDEBAR_WIDE_FROM
+    ? {
+        sidebarWidth: sidebarNarrowWidth,
+        sidebarNarrowWidth,
+        sidebarWideWidth: sidebarWidth,
+      }
+    : {
+        sidebarWidth: sidebarWideWidth,
+        sidebarNarrowWidth: sidebarWidth,
+        sidebarWideWidth,
+      };
 }
 export const TOOLS_MIN_WIDTH = 240;
 export const TOOLS_MAX_WIDTH = 1200;

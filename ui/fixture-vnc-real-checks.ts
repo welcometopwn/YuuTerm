@@ -72,7 +72,6 @@ export async function checkVncRealServer() {
     );
     if (document.querySelector('input[type="password"]'))
       throw Error("VNC secret entry exists in the WebView");
-    // The host script answers the native Windows Security prompt.
     dialog("VNC authentication")!
       .querySelector<HTMLFormElement>("form")!
       .requestSubmit();

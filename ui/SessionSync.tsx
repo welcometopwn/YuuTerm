@@ -1,22 +1,39 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  CircleCheck,
+  Folder,
+  Globe,
+  History,
+  RefreshCw,
+  ShieldCheck,
+} from "lucide-react";
 import { Modal } from "./Modal";
 import { radioNavigation } from "./radio-navigation";
 import {
   conflictChoices,
+  needsManualPreview,
   syncSummary,
   type SyncChange,
   type SyncPreview,
 } from "./sync-summary";
 import type { Preferences } from "./types";
 
-type Status = { folder: string; webdav: boolean; last_sync: number | null };
+import type {
+  SyncStatus as Status,
+  SyncApplied,
+  useAutomaticSync,
+} from "./useAutomaticSync";
 
 function Changes({ title, items }: { title: string; items: SyncChange[] }) {
   if (!items.length) return null;
+  const Direction = title === "To this PC" ? ArrowDownToLine : ArrowUpFromLine;
   return (
     <section className="sync-changes" aria-label={title}>
       <h3>
+        <Direction size={15} aria-hidden />
         {title} <small>{syncSummary(items)}</small>
       </h3>
       <ul>
@@ -32,9 +49,11 @@ function Changes({ title, items }: { title: string; items: SyncChange[] }) {
 }
 
 export function SessionSync({
+  autoSync,
   onApplied,
   onClose,
 }: {
+  autoSync: ReturnType<typeof useAutomaticSync>;
   onApplied: (p: Preferences) => void;
   onClose: () => void;
 }) {
@@ -64,23 +83,23 @@ export function SessionSync({
     }
   };
   useEffect(() => {
+    if (autoSync.checking) return;
     void run(async () => setStatus(await invoke<Status | null>("sync_status")));
-  }, []);
+  }, [autoSync.checking]);
   const apply = async (token: number, choices: string[]) => {
     setPreview(null);
-    const result = await invoke<{ prefs: Preferences; status: Status }>(
-      "sync_apply",
-      { token, theirs: choices },
-    );
+    const result = await invoke<SyncApplied>("sync_apply", {
+      token,
+      theirs: choices,
+    });
     onApplied(result.prefs);
     setStatus(result.status);
+    autoSync.update(result.status);
+    if (result.warning) throw new Error(result.warning);
   };
   const review = async () => {
     const next = await invoke<SyncPreview>("sync_preview");
-    if (
-      next.incoming.length + next.outgoing.length + next.conflicts.length ===
-      0
-    ) {
+    if (!needsManualPreview(next)) {
       await apply(next.token, []);
       setDone("Everything is up to date.");
       return;
@@ -100,23 +119,33 @@ export function SessionSync({
     await invoke("sync_disconnect");
     setStopping(false);
     setStatus(null);
+    autoSync.update(null);
   };
   const removals =
     preview?.incoming.filter((c) => c.action === "removed").length ?? 0;
   return (
     <Modal
       title="Sync"
+      heading={
+        preview ? "Review sync changes" : stopping ? "Stop syncing" : "Sync"
+      }
       className="sync-dialog"
       onClose={busy ? undefined : onClose}
     >
       {preview ? (
         <>
-          <p>
+          <p className="sync-comparison">
             {preview.devices.length
               ? `Compared with ${preview.devices.join(", ")}.`
               : "This is the first PC in this folder."}{" "}
             Nothing has changed yet.
           </p>
+          {preview.missing_local && (
+            <p className="sync-warning" role="alert">
+              This PC’s sync file is missing. Check the sync location before
+              recreating it with Apply and sync.
+            </p>
+          )}
           {preview.conflicts.length > 0 && (
             <section className="sync-changes" aria-label="Conflicts">
               <h3>
@@ -127,6 +156,7 @@ export function SessionSync({
                   <li key={c.key}>
                     <span>{c.name}</span>
                     <select
+                      disabled={busy}
                       aria-label={`Version of ${c.name}`}
                       value={theirs.includes(c.key) ? "theirs" : "mine"}
                       onChange={(e) =>
@@ -164,21 +194,63 @@ export function SessionSync({
         </p>
       ) : status ? (
         <>
-          <dl className="sync-status">
-            <dt>{status.webdav ? "WebDAV" : "Folder"}</dt>
-            <dd>{status.folder}</dd>
-            <dt>Last sync</dt>
-            <dd>
-              {status.last_sync
-                ? new Date(status.last_sync).toLocaleString()
-                : "Not yet"}
-            </dd>
-          </dl>
-          <p className="hint">
-            {status.webdav
-              ? "Sync runs when you start it here."
-              : "Sync runs when you start it here. Let your sync client finish before you sync on the next PC."}
+          <div className="sync-location">
+            {status.webdav ? (
+              <Globe size={17} aria-hidden />
+            ) : (
+              <Folder size={17} aria-hidden />
+            )}
+            <div>
+              <strong>
+                {status.webdav ? "WebDAV server" : "Shared folder"}
+              </strong>
+              <div className="sync-path">{status.folder}</div>
+            </div>
+          </div>
+          <div className="sync-last">
+            <History size={15} aria-hidden />
+            {status.last_sync ? (
+              <>
+                Last sync{" "}
+                <time>
+                  {new Date(status.last_sync).toLocaleString(undefined, {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                  })}
+                </time>
+              </>
+            ) : (
+              "No successful sync yet"
+            )}
+          </div>
+          <label className="check-label sync-option">
+            <span>Sync automatically on this PC</span>
+            <input
+              type="checkbox"
+              aria-describedby="sync-schedule"
+              checked={status.automatic}
+              disabled={busy || autoSync.checking || !status.last_sync}
+              onChange={(event) => {
+                const enabled = event.currentTarget.checked;
+                void run(async () => {
+                  const next = await invoke<Status>("sync_set_automatic", {
+                    enabled,
+                  });
+                  setStatus(next);
+                  autoSync.update(next);
+                });
+              }}
+            />
+          </label>
+          <p className="hint" id="sync-schedule">
+            {status.last_sync
+              ? "Checks at startup, 10 seconds after edits and every 5 minutes while open. You review conflicts, deletions and sensitive changes."
+              : "Complete the first sync manually to enable automatic sync."}
           </p>
+          {status.automatic &&
+            autoSync.problem &&
+            !problem &&
+            !autoSync.checking && <p role="alert">{autoSync.problem}</p>}
         </>
       ) : status === null ? (
         <>
@@ -240,13 +312,24 @@ export function SessionSync({
             The files are encrypted. The first PC sets a passphrase of at least
             12 characters, every other PC enters the same one.
           </p>
-          <p className="hint">
+          <p className="hint sync-private">
+            <ShieldCheck size={16} aria-hidden />
             Saved passwords, private keys, trusted host keys and local file
             paths stay on each PC.
           </p>
         </>
+      ) : autoSync.checking ? (
+        <p role="status">
+          <RefreshCw size={15} aria-hidden />
+          Checking for changes…
+        </p>
       ) : null}
-      {done && <p role="status">{done}</p>}
+      {done && (
+        <p role="status">
+          <CircleCheck size={15} aria-hidden />
+          {done}
+        </p>
+      )}
       {problem && <p role="alert">{problem}</p>}
       <div className="dialog-actions">
         {preview ? (
@@ -285,7 +368,7 @@ export function SessionSync({
             {(status || (status === undefined && problem)) && (
               <button
                 className="link-button"
-                disabled={busy}
+                disabled={busy || autoSync.checking}
                 onClick={() => {
                   setDone("");
                   setProblem("");
@@ -297,7 +380,7 @@ export function SessionSync({
             )}
             {status?.webdav && (
               <button
-                disabled={busy}
+                disabled={busy || autoSync.checking}
                 onClick={() =>
                   void run(async () => {
                     if (await invoke<boolean>("sync_sign_in"))
@@ -311,16 +394,25 @@ export function SessionSync({
             {status !== undefined && (
               <button
                 className="primary"
-                disabled={busy || (!status && webdav && !address.trim())}
+                disabled={
+                  busy ||
+                  autoSync.checking ||
+                  (!status && webdav && !address.trim())
+                }
                 onClick={() => void run(status ? review : setup)}
               >
-                {busy
-                  ? "Working…"
-                  : status
-                    ? "Sync now"
-                    : webdav
-                      ? "Sign in and set passphrase"
-                      : "Choose folder and passphrase"}
+                {busy ? (
+                  "Working…"
+                ) : status ? (
+                  <>
+                    <RefreshCw size={14} aria-hidden />
+                    Sync now
+                  </>
+                ) : webdav ? (
+                  "Sign in and set passphrase"
+                ) : (
+                  "Choose folder and passphrase"
+                )}
               </button>
             )}
             <button disabled={busy} onClick={onClose}>

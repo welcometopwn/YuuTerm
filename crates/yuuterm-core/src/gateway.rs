@@ -9,6 +9,8 @@ pub const MAX_GATEWAYS: usize = 4;
 pub enum ProxyKind {
     Socks5,
     HttpConnect,
+    /// Local vault name in host. No proxy endpoint or authentication prompt.
+    Vpn,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +21,12 @@ pub struct Proxy {
     pub port: u16,
     #[serde(default)]
     pub authenticate: bool,
+}
+
+pub fn valid_vpn_id(value: &str) -> bool {
+    value.rsplit_once('.').is_some_and(|(name, id)| {
+        crate::valid_tunnel(name) && id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit())
+    })
 }
 
 impl Profile {
@@ -205,7 +213,17 @@ pub(crate) fn clear_gateway_credentials(profile: &mut Profile) {
 /// Count, protocol and self-reference rules. Whether a referenced bookmark
 /// exists and is SSH is checked against the saved list when connecting.
 pub(crate) fn validate_gateways(profile: &Profile) -> Result<(), &'static str> {
-    if let Some(proxy) = &profile.proxy {
+    if let Some(proxy) = &profile.proxy
+        && proxy.kind == ProxyKind::Vpn
+    {
+        if !valid_vpn_id(&proxy.host)
+            || proxy.port != 0
+            || proxy.authenticate
+            || profile.wireguard.is_some()
+        {
+            return Err("Select a local VPN or Windows tunnel, not both.");
+        }
+    } else if let Some(proxy) = &profile.proxy {
         crate::validate_host(&proxy.host)?;
         if proxy.port == 0
             || (proxy.host.contains(':') && proxy.host.parse::<std::net::Ipv6Addr>().is_err())
@@ -271,6 +289,24 @@ mod tests {
         .unwrap();
         assert!(old.gateways.is_empty());
         assert!(!serde_json::to_string(&old).unwrap().contains("gateways"));
+    }
+
+    #[test]
+    fn vpn_metadata_requires_an_isolated_local_reference() {
+        let mut p = ssh(1);
+        p.proxy = Some(Proxy {
+            kind: ProxyKind::Vpn,
+            host: "Lab.0123456789abcdef0123456789abcdef".into(),
+            port: 0,
+            authenticate: false,
+        });
+        assert!(p.uses_route());
+        p.validate().unwrap();
+        p.wireguard = Some("Windows".into());
+        assert!(p.validate().is_err());
+        p.wireguard = None;
+        p.proxy.as_mut().unwrap().host = "Lab".into();
+        assert!(p.validate().is_err());
     }
 
     #[test]

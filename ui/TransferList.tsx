@@ -27,7 +27,8 @@ export function TransferList({ liveId }: { liveId: number }) {
   const items = useSyncExternalStore(transfers.subscribe, () =>
     transfers.forLive(liveId),
   );
-  if (!items.length) return null;
+  const visible = items.filter((i) => i.state !== "done" || i.skipped);
+  if (!visible.length) return null;
   const active = items.some(
     (i) => i.state === "queued" || i.state === "running",
   );
@@ -43,14 +44,9 @@ export function TransferList({ liveId }: { liveId: number }) {
             Cancel all
           </button>
         )}
-        {items.some((i) => i.state === "done") && (
-          <button onClick={() => transfers.clearFinished(liveId)}>
-            Clear done
-          </button>
-        )}
       </div>
       <ul>
-        {items.map((item) => {
+        {visible.map((item) => {
           const percent =
             item.state === "done"
               ? 100

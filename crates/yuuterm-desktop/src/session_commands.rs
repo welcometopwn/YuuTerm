@@ -148,10 +148,13 @@ pub(super) async fn ssh_folder_sizes(
     main_only(&window)?;
     let (reply, received) = tokio::sync::oneshot::channel();
     ssh_tools_send(&state, id, Command::FolderSizes { path, reply })?;
-    tokio::time::timeout(std::time::Duration::from_secs(130), received)
-        .await
-        .map_err(|_| "Folder sizes timed out".to_string())?
-        .map_err(|_| "Tools connection closed".to_string())?
+    tokio::time::timeout(
+        yuuterm_ssh::tools::SIZES_DEADLINE + std::time::Duration::from_secs(10),
+        received,
+    )
+    .await
+    .map_err(|_| "Folder sizes timed out".to_string())?
+    .map_err(|_| "Tools connection closed".to_string())?
 }
 #[tauri::command]
 pub(super) fn ssh_folder_sizes_cancel(
@@ -182,7 +185,7 @@ pub(super) fn session_start(
 
 /// Internal session key of an RDP bookmark's remote-tools SSH session. Below
 /// 2^53 so the WebView can hold it as a number; never a bookmark ID.
-const RDP_TOOLS_KEY: u64 = 1 << 50;
+pub(super) const RDP_TOOLS_KEY: u64 = 1 << 50;
 
 #[tauri::command]
 pub(super) fn rdp_tools_start(
@@ -199,15 +202,156 @@ pub(super) fn rdp_tools_start(
         .find(|p| p.id == profile_id && p.protocol == yuuterm_core::Protocol::Rdp)
         .cloned()
         .ok_or("RDP session no longer exists")?;
-    let key = RDP_TOOLS_KEY | profile_id;
-    let ssh = tools_profile(&rdp, key);
-    let owner = ssh_gateways::tools_credential_owner(&rdp).unwrap_or(rdp);
+    let (key, ssh, owner) = tools_session(rdp);
     if automatic == Some(true) && tools_need_prompt(&state, &ssh, &owner)? {
         return Ok(serde_json::Value::Null);
     }
     let mut started = start_session(&window, &state, key, ssh, Some(owner))?;
     started["profileId"] = key.into();
     Ok(started)
+}
+
+fn tools_session(rdp: Profile) -> (u64, Profile, Profile) {
+    let key = RDP_TOOLS_KEY | rdp.id;
+    let ssh = tools_profile(&rdp, key);
+    let owner = ssh_gateways::tools_credential_owner(&rdp).unwrap_or(rdp);
+    (key, ssh, owner)
+}
+
+#[tauri::command]
+pub(super) async fn key_passphrase(
+    window: WebviewWindow,
+    state: State<'_, Backend>,
+    profile_id: u64,
+    tools: bool,
+) -> Result<bool, String> {
+    main_only(&window)?;
+    let (key, session, route, mut steps) = key_route(&state, profile_id, tools)?;
+    lock(&state.passphrases)?.remove(&key);
+    let mut unlocked = ssh_gateways::Passphrases::new();
+    let mut retry = false;
+    loop {
+        let accepted = unlocked.keys().cloned().collect();
+        let (checked, locked) = blocking(move || {
+            let locked = ssh_gateways::locked_key(&steps, &accepted)?;
+            Ok((steps, locked))
+        })
+        .await?;
+        steps = checked;
+        let Some(locked) = locked else {
+            if !unlocked.is_empty() {
+                lock(&state.passphrases)?.insert(key, unlocked);
+            }
+            return Ok(true);
+        };
+        let step = &steps[locked];
+        let caption = match &step.gateway {
+            None => session.clone(),
+            Some(hop) => format!(
+                "{session} · Gateway {}: {}",
+                hop.index + 1,
+                if hop.source_profile_id.is_some() {
+                    &step.account.name
+                } else {
+                    &hop.hop.host
+                }
+            ),
+        };
+        let file = std::path::Path::new(&step.file)
+            .file_name()
+            .map_or_else(|| step.file.clone(), |n| n.to_string_lossy().into_owned());
+        let remember = steps
+            .iter()
+            .any(|s| s.file == step.file && !s.account.temporary);
+        let refused = credentials::take_refused(step.account.id);
+        let Some(answer) = credentials::ask(
+            &window,
+            caption,
+            format!("Passphrase for {file}"),
+            credentials::dialog::Kind::Key,
+            remember,
+            if retry || refused {
+                "Wrong passphrase. Try again.".into()
+            } else {
+                String::new()
+            },
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        let passphrase =
+            zeroize::Zeroizing::new(answer.secret.expose_for_authentication().to_owned());
+        let remember = answer.save;
+        let (checked, accepted, identities) = blocking(move || {
+            let file = &steps[locked].file;
+            let mut identities = Vec::new();
+            if !yuuterm_ssh::key_file::unlocks(file, &passphrase).map_err(|e| format!("{e:#}"))? {
+                return Ok((steps, None, identities));
+            }
+            if remember {
+                let secret = credentials::Secret::new(passphrase.as_bytes().to_vec())?;
+                let mut saved = std::collections::BTreeSet::new();
+                for (index, step) in steps.iter().enumerate() {
+                    if step.file == *file
+                        && !step.account.temporary
+                        && saved.insert(step.account.id)
+                        && let Some(identity) = credentials::remember(&step.account, "", &secret)?.1
+                    {
+                        identities.push((index, identity));
+                    }
+                }
+            }
+            Ok((steps, Some(passphrase), identities))
+        })
+        .await?;
+        steps = checked;
+        let Some(accepted) = accepted else {
+            retry = true;
+            continue;
+        };
+        retry = false;
+        for (index, identity) in identities {
+            if let Err(e) =
+                ssh_gateways::persist_key_identity(&state, &route, &steps[index], &identity)
+            {
+                eprintln!("ssh: saved-passphrase identity not persisted: {e}");
+            }
+        }
+        unlocked.insert(steps[locked].file.clone(), accepted);
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn key_route(
+    state: &Backend,
+    profile_id: u64,
+    tools: bool,
+) -> Result<(u64, String, Profile, Vec<ssh_gateways::KeyStep>), String> {
+    let profiles = lock(&state.config)?.prefs.profiles.clone();
+    let profile = profiles
+        .iter()
+        .find(|p| p.id == profile_id)
+        .cloned()
+        .ok_or("Session no longer exists")?;
+    let session = profile.name.clone();
+    let (key, route, owner) = if tools {
+        tools_session(profile)
+    } else {
+        (profile_id, profile.clone(), profile)
+    };
+    let target = (route.protocol == yuuterm_core::Protocol::Ssh
+        && route.ssh.auth == yuuterm_core::SshAuth::KeyFile)
+        .then(|| key_passphrase_owner(&route, &owner));
+    let steps = ssh_gateways::key_steps(&route, target, &profiles)?;
+    Ok((key, session, route, steps))
 }
 
 fn tools_need_prompt(state: &Backend, ssh: &Profile, owner: &Profile) -> Result<bool, String> {
@@ -271,20 +415,29 @@ fn start_session(
     mut profile: Profile,
     owner: Option<Profile>,
 ) -> Result<serde_json::Value, String> {
+    crate::wireguard::require(owner.as_ref().unwrap_or(&profile))?;
+    let accepted = lock(&state.passphrases)?
+        .remove(&profile_id)
+        .unwrap_or_default();
     if lock(&state.sessions)?
         .values()
         .any(|s| s.profile_id == profile_id && !s.live.snapshot().finished)
     {
         return Err("This bookmark already has a connection".into());
     }
-    // Password sign-in: saved password or the native Windows prompt. The prompt
+    // Password sign-in: saved password or the native YuuTerm prompt. The prompt
     // is modal and runs other IPC inside it, so no application lock is held.
     // SSH gateways sign in first, in connection order, before any network I/O.
     let (hops, saved_gateway_passwords) = if matches!(
         profile.protocol,
         yuuterm_core::Protocol::Ssh | yuuterm_core::Protocol::Telnet
     ) {
-        ssh_gateways::sign_in(window.hwnd().map_err(|e| e.to_string())?, state, &profile)?
+        ssh_gateways::sign_in(
+            window.hwnd().map_err(|e| e.to_string())?,
+            state,
+            &profile,
+            &accepted,
+        )?
     } else {
         Default::default()
     };
@@ -319,28 +472,10 @@ fn start_session(
         && yuuterm_ssh::key_file::encrypted(&profile.ssh.key_file)
     {
         let keyed = key_passphrase_owner(&profile, &owner);
-        let parent = window.hwnd().map_err(|e| e.to_string())?;
-        let caption = format!("{} · SSH key passphrase", profile.name);
-        let resolved = credentials::resolve_for_account(
-            parent,
-            &keyed,
-            &caption,
-            owner.protocol.default_port(),
-            false,
-        )?
-        .ok_or("Sign-in cancelled; nothing was sent")?;
-        if let Some(identity) = &resolved.new_identity
-            && let Err(e) = ssh_gateways::persist_login_id(state, &owner, identity)
-        {
-            eprintln!("ssh: saved-passphrase identity not persisted: {e}");
-        }
-        password = Some(zeroize::Zeroizing::new(
-            resolved.secret.expose_for_authentication().to_owned(),
-        ));
-        saved_password = resolved.saved.map(|target| ssh_gateways::SavedPassword {
-            target,
-            owner: owner.id,
-        });
+        let (passphrase, saved) =
+            ssh_gateways::key_passphrase(&keyed, &profile.ssh.key_file, &accepted)?;
+        password = Some(passphrase);
+        saved_password = saved;
     }
     let mut sessions = lock(&state.sessions)?;
     if sessions
@@ -401,6 +536,7 @@ fn start_session(
             first: true,
             last_files: None,
             file_busy: Arc::new(Mutex::new(None)),
+            delete_busy: Arc::new(Mutex::new(None)),
             output_log: logging.enabled.then(|| {
                 output_log::OutputLog::automatic(log_name, logging, documents_override, id)
             }),
@@ -518,6 +654,7 @@ pub(super) fn meta(s: Snapshot, files: Option<Vec<FileEntry>>) -> SessionMeta {
         path: s.path,
         files_status: s.files_status,
         sftp_waiting: s.sftp_waiting,
+        files_admin: s.files_admin,
         connection_lost: s.connection_lost,
         files,
     }

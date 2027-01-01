@@ -2,8 +2,9 @@
 #[path = "../tests/support/mod.rs"]
 pub mod support;
 use russh::keys::{
+    Algorithm, PrivateKey,
     agent::{AgentIdentity, client::AgentClient},
-    ssh_key::HashAlg,
+    ssh_key::{HashAlg, LineEnding},
 };
 use std::{path::PathBuf, sync::Arc};
 use yuuterm_core::Profile;
@@ -25,20 +26,26 @@ async fn main() -> anyhow::Result<()> {
         "Fixture hold must be between 1 and 3600 seconds"
     );
     std::fs::create_dir_all(&dir)?;
-    let mut agent = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent"),
-    )
-    .await??;
-    let key = agent
-        .request_identities()
-        .await?
-        .into_iter()
-        .find_map(|k| match k {
+    let identity = async {
+        let mut agent = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await?;
+        let identities = agent.request_identities().await?;
+        anyhow::Ok(identities.into_iter().find_map(|k| match k {
             AgentIdentity::PublicKey { key, .. } => Some(key),
             _ => None,
-        })
-        .ok_or_else(|| anyhow::anyhow!("No agent identity"))?;
+        }))
+    };
+    let identity = tokio::time::timeout(std::time::Duration::from_secs(5), identity).await;
+    let mut key_file = None;
+    let key = match identity {
+        Ok(Ok(Some(key))) => key,
+        _ => {
+            let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
+            let path = dir.join("fixture-key");
+            key.write_openssh_file(&path, LineEnding::LF)?;
+            key_file = Some(path);
+            key.public_key().clone()
+        }
+    };
     let fixture = support::Fixture::start(key.clone()).await;
     if std::env::var("YUUTERM_FIXTURE_LINKS").as_deref() == Ok("1") {
         support::add_links(&fixture.files);
@@ -54,7 +61,12 @@ async fn main() -> anyhow::Result<()> {
         username: "fixture".into(),
         ..Default::default()
     };
-    profile.ssh.identity_fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
+    if let Some(path) = key_file {
+        profile.ssh.auth = yuuterm_core::SshAuth::KeyFile;
+        profile.ssh.key_file = path.to_string_lossy().into_owned();
+    } else {
+        profile.ssh.identity_fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
+    }
     let engine = yuuterm_ssh::Engine::new(dir.join("host-keys.json"))?;
     let session = engine.connect(profile.clone(), Arc::new(|| {}))?;
     tokio::time::timeout(std::time::Duration::from_secs(10), async {

@@ -19,9 +19,11 @@ pub(super) async fn dial(
     let Some(proxy) = proxy else {
         return super::ssh::connect_tcp(host, port).await;
     };
+    ensure!(proxy.kind != ProxyKind::Vpn, "Missing local VPN transport");
     let stream = async {
         let mut stream = super::ssh::connect_tcp(&proxy.host, proxy.port).await?;
         match proxy.kind {
+            ProxyKind::Vpn => anyhow::bail!("VPN requires an isolated transport"),
             ProxyKind::Socks5 => socks(&mut stream, credentials, host, port).await?,
             ProxyKind::HttpConnect => http(&mut stream, credentials, host, port).await?,
         }
@@ -30,6 +32,16 @@ pub(super) async fn dial(
     tokio::time::timeout(Duration::from_secs(15), stream)
         .await
         .context("Proxy connection timed out")?
+}
+
+fn socks_error(error: std::io::Error, stage: &str) -> anyhow::Error {
+    use std::io::ErrorKind::*;
+    match error.kind() {
+        UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe => {
+            anyhow::anyhow!("SOCKS5 proxy closed the connection {stage}")
+        }
+        _ => error.into(),
+    }
 }
 
 async fn socks(
@@ -41,7 +53,10 @@ async fn socks(
     let method = if auth.is_some() { 2 } else { 0 };
     stream.write_all(&[5, 1, method]).await?;
     let mut selection = [0; 2];
-    stream.read_exact(&mut selection).await?;
+    stream
+        .read_exact(&mut selection)
+        .await
+        .map_err(|e| socks_error(e, "during negotiation"))?;
     ensure!(
         selection == [5, method],
         "SOCKS5 authentication method refused"
@@ -57,9 +72,16 @@ async fn socks(
         packet.extend(user);
         packet.push(pass.len() as u8);
         packet.extend(pass);
-        stream.write_all(&packet).await?;
-        stream.read_exact(&mut selection).await?;
-        ensure!(selection == [1, 0], "Proxy sign-in refused");
+        // Some proxies disconnect without returning an authentication status.
+        let sign_in_error =
+            |e| socks_error(e, "during sign-in. Check the proxy username and password.");
+        stream.write_all(&packet).await.map_err(sign_in_error)?;
+        stream
+            .read_exact(&mut selection)
+            .await
+            .map_err(sign_in_error)?;
+        ensure!(selection[0] == 1, "Invalid SOCKS5 sign-in response");
+        ensure!(selection[1] == 0, "Proxy sign-in refused");
     }
     let mut request = vec![5, 1, 0];
     match host.parse::<IpAddr>() {
@@ -81,21 +103,25 @@ async fn socks(
         }
     }
     request.extend(port.to_be_bytes());
-    stream.write_all(&request).await?;
+    let tunnel_error = |e| socks_error(e, "while opening the tunnel");
+    stream.write_all(&request).await.map_err(tunnel_error)?;
     let mut header = [0; 4];
-    stream.read_exact(&mut header).await?;
+    stream.read_exact(&mut header).await.map_err(tunnel_error)?;
     ensure!(header[..3] == [5, 0, 0], "SOCKS5 connection refused");
     let len = match header[3] {
         1 => 4,
         4 => 16,
         3 => {
-            let n = stream.read_u8().await? as usize;
+            let n = stream.read_u8().await.map_err(tunnel_error)? as usize;
             ensure!(n > 0, "Invalid SOCKS5 bound address");
             n
         }
         _ => anyhow::bail!("Invalid SOCKS5 address type"),
     };
-    stream.read_exact(&mut [0u8; 257][..len + 2]).await?;
+    stream
+        .read_exact(&mut [0u8; 257][..len + 2])
+        .await
+        .map_err(tunnel_error)?;
     Ok(())
 }
 
@@ -173,6 +199,43 @@ mod tests {
             authenticate: false,
         };
         (listener, proxy)
+    }
+
+    #[tokio::test]
+    async fn socks_distinguishes_sign_in_disconnects_from_refusal_and_tunnel_failure() {
+        let hint = "SOCKS5 proxy closed the connection during sign-in. Check the proxy username and password.";
+        for (reply, expected) in [
+            (&[][..], hint),
+            (&[1], hint),
+            (&[1, 1], "Proxy sign-in refused"),
+            (&[5, 0], "Invalid SOCKS5 sign-in response"),
+            (
+                &[1, 0],
+                "SOCKS5 proxy closed the connection while opening the tunnel",
+            ),
+        ] {
+            let (listener, mut proxy) = pair(ProxyKind::Socks5).await;
+            proxy.authenticate = true;
+            let credentials = ProxyCredentials {
+                username: Zeroizing::new("x".into()),
+                password: Zeroizing::new("y".into()),
+            };
+            let server = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                socket.read_exact(&mut [0; 3]).await.unwrap();
+                socket.write_all(&[5, 2]).await.unwrap();
+                socket.read_exact(&mut [0; 5]).await.unwrap();
+                socket.write_all(reply).await.unwrap();
+                if reply == [1, 0] {
+                    socket.read_exact(&mut [0; 9]).await.unwrap();
+                }
+                socket.shutdown().await.unwrap();
+                assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+            };
+            let (_, result) =
+                tokio::join!(server, dial(Some(&proxy), Some(&credentials), "gw", 22));
+            assert_eq!(format!("{:#}", result.unwrap_err()), expected);
+        }
     }
 
     #[tokio::test]

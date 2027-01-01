@@ -127,10 +127,32 @@ fn strip(p: &mut Profile) {
     }
 }
 
+pub fn added_access(old: &Profile, new: &Profile) -> Option<&'static str> {
+    use crate::Protocol;
+    match new.protocol {
+        Protocol::Rdp if !old.rdp.clipboard && new.rdp.clipboard => Some("Enable RDP clipboard"),
+        Protocol::Vnc => match (
+            !old.vnc.clipboard && new.vnc.clipboard,
+            old.vnc.view_only && !new.vnc.view_only,
+        ) {
+            (true, true) => Some("Enable VNC clipboard and remote control"),
+            (true, false) => Some("Enable VNC clipboard"),
+            (false, true) => Some("Enable VNC remote control"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn keep_local(old: &Profile, new: &mut Profile) {
     new.logging = old.logging.clone();
-    new.rdp.drives = old.rdp.drives.clone();
-    new.rdp.tools_auto_connect = old.rdp.tools_auto_connect;
+    if same_destination(old, new) {
+        new.rdp.drives = old.rdp.drives.clone();
+        new.rdp.tools_auto_connect = old.rdp.tools_auto_connect
+            && old.rdp.tools_port == new.rdp.tools_port
+            && old.rdp.tools_username == new.rdp.tools_username
+            && old.rdp.tools_sign_in == new.rdp.tools_sign_in;
+    }
     new.rdp.tools_key_file = old.rdp.tools_key_file.clone();
     new.ssh.key_file = old.ssh.key_file.clone();
     new.ssh.config_file = old.ssh.config_file.clone();
@@ -163,8 +185,11 @@ fn portable(p: &Profile, links: &BTreeMap<u64, u64>) -> Result<Value, String> {
 }
 
 fn same_session(a: &Profile, b: &Profile) -> bool {
-    a.name == b.name
-        && a.protocol == b.protocol
+    a.name == b.name && same_destination(a, b)
+}
+
+fn same_destination(a: &Profile, b: &Profile) -> bool {
+    a.protocol == b.protocol
         && a.host.eq_ignore_ascii_case(&b.host)
         && a.port == b.port
         && a.username == b.username
@@ -173,6 +198,7 @@ fn same_session(a: &Profile, b: &Profile) -> bool {
 fn setting(prefs: &Preferences, name: &str) -> Result<Value, String> {
     let mut base = prefs.clone();
     base.profiles.clear();
+    base.behavior.ai_access = false;
     Ok(encode(&base)?.get(name).cloned().unwrap_or_default())
 }
 fn with_settings<'a>(
@@ -191,6 +217,7 @@ fn with_settings<'a>(
         }
     }
     let mut result: Preferences = serde_json::from_value(object).map_err(|_| NEWER)?;
+    result.behavior.ai_access = prefs.behavior.ai_access;
     result.validate()?;
     result.profiles = profiles;
     Ok(result)
@@ -333,6 +360,7 @@ pub fn merge(
     }
 
     let mut records = state.records.clone();
+    let published = documents.iter().find(|d| d.device == state.device);
     let mut conflicts = Vec::new();
     let keys: BTreeSet<String> = records
         .keys()
@@ -341,7 +369,23 @@ pub fn merge(
         .cloned()
         .collect();
     for key in &keys {
-        let base = state.records.get(key);
+        let mut base = state.records.get(key);
+        // The local commit precedes the upload. If both PCs edited the last
+        // published version, an interrupted upload is still a local edit.
+        if let (Some(ours), Some(file), Some(peer)) = (base, published, remote.get(key))
+            && ours.device == state.device
+            && peer.device != state.device
+            && file
+                .records
+                .get(key)
+                .is_none_or(|old| newer(ours, old) && newer(peer, old))
+        {
+            base = file.records.get(key);
+            edits.entry(key.clone()).or_insert_with(|| Record {
+                stamp,
+                ..ours.clone()
+            });
+        }
         let theirs = remote.get(key).filter(|r| base.is_none_or(|b| newer(r, b)));
         let chosen = match (edits.get(key), theirs) {
             (None, None) => continue,
@@ -409,6 +453,12 @@ pub fn merge(
             .filter(|(name, _)| SETTINGS.iter().any(|(known, _)| known == name))
             .map(|(name, r)| (name, &r.value)),
     )?;
+    // Retire the machine-local flag from records written by earlier builds.
+    if let Some(record) = records.get_mut("setting:behavior")
+        && record.value.get("ai_access").is_some()
+    {
+        record.value = setting(&prefs, "behavior")?;
+    }
     let mut live: Vec<(u64, u32, Profile)> = Vec::new();
     for (key, r) in &records {
         if let Some(id) = session_id(key).filter(|_| !r.deleted) {
@@ -441,8 +491,13 @@ pub fn merge(
         {
             continue;
         }
+        p.id = locals[&id];
+        let previous = saved.iter().find(|old| old.id == p.id);
         incoming.push(Change {
-            name: p.name.clone(),
+            name: match previous.and_then(|old| added_access(old, &p)) {
+                Some(access) => format!("{access} — {}", p.name),
+                None => p.name.clone(),
+            },
             action: if here.is_some() {
                 Action::Changed
             } else {
@@ -450,13 +505,12 @@ pub fn merge(
             },
             key,
         });
-        p.id = locals[&id];
         for gateway in &mut p.gateways {
             if let Gateway::Saved { profile_id } = gateway {
                 *profile_id = locals[profile_id];
             }
         }
-        if let Some(old) = saved.iter().find(|old| old.id == p.id) {
+        if let Some(old) = previous {
             keep_local(old, &mut p);
             updated.insert(p.id, p);
         } else {
@@ -693,6 +747,30 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_upload_keeps_local_edits_in_conflict_review() {
+        for keep_remote in [false, true] {
+            let mut w = World::new();
+            let mut a = pc("a", &["one"]);
+            let mut b = pc("b", &[]);
+            w.sync(&mut a);
+            w.sync(&mut b);
+            find(&mut a, "one").name = "Studio".into();
+            a.state = w.preview(&a, None).unwrap().state;
+            assert!(w.preview(&a, None).unwrap().conflicts.is_empty());
+            find(&mut b, "one").name = "Office".into();
+            w.sync(&mut b);
+            let preview = w.preview(&a, None).unwrap();
+            assert_eq!(preview.conflicts.len(), 1);
+            let key = [preview.conflicts[0].key.as_str()];
+            w.sync_with(&mut a, Some(if keep_remote { &key } else { &[] }));
+            w.sync(&mut b);
+            assert_eq!(names(&a), [if keep_remote { "Office" } else { "Studio" }]);
+            assert_eq!(names(&a), names(&b));
+            assert!(quiet(&w.sync(&mut a)));
+        }
+    }
+
+    #[test]
     fn conflicting_edits_ask_and_both_answers_converge() {
         for theirs in [false, true] {
             let mut w = World::new();
@@ -766,7 +844,7 @@ mod tests {
         w.sync(&mut a);
         let p = &a.prefs.profiles[0];
         assert_eq!((p.port, p.ssh.key_file.as_str()), (2222, r"C:\secret\key"));
-        assert!(p.logging.enabled && p.rdp.drives.contains(&'C'));
+        assert!(p.logging.enabled && p.rdp.drives.is_empty());
     }
 
     #[test]
@@ -792,6 +870,63 @@ mod tests {
         assert!(names(&a).contains(&"jump") && names(&b).contains(&"jump"));
         a.prefs.validate().unwrap();
         assert!(quiet(&w.sync(&mut b)) && quiet(&w.sync(&mut a)));
+    }
+
+    #[test]
+    fn ai_access_stays_local_even_with_older_sync_documents() {
+        let mut w = World::new();
+        let mut a = pc("a", &[]);
+        let mut b = pc("b", &[]);
+        a.prefs.behavior.ai_access = true;
+        a.prefs.behavior.copy_on_select = true;
+        w.sync(&mut a);
+        assert!(a.prefs.behavior.ai_access);
+        assert!(
+            !serde_json::to_string(&w.documents["a"])
+                .unwrap()
+                .contains("ai_access")
+        );
+        let doc = w.documents.get_mut("a").unwrap();
+        doc.records.get_mut("setting:behavior").unwrap().value["ai_access"] = Value::Bool(true);
+        w.sync(&mut b);
+        assert!(b.prefs.behavior.copy_on_select && !b.prefs.behavior.ai_access);
+        assert!(
+            !serde_json::to_string(&w.documents["b"])
+                .unwrap()
+                .contains("ai_access")
+        );
+        b.prefs.behavior.copy_on_select = false;
+        w.sync(&mut b);
+        w.sync(&mut a);
+        assert!(a.prefs.behavior.ai_access && !a.prefs.behavior.copy_on_select);
+        assert!(quiet(&w.sync(&mut b)));
+    }
+
+    #[test]
+    fn rdp_permissions_follow_renames_but_never_a_new_destination() {
+        let mut w = World::new();
+        let mut a = pc("a", &["desktop"]);
+        let mut b = pc("b", &[]);
+        let p = &mut a.prefs.profiles[0];
+        p.protocol = crate::Protocol::Rdp;
+        p.rdp.drives.insert('C');
+        p.rdp.tools_auto_connect = true;
+        w.sync(&mut a);
+        w.sync(&mut b);
+        b.prefs.profiles[0].name = "renamed".into();
+        w.sync(&mut b);
+        w.sync(&mut a);
+        let rdp = &a.prefs.profiles[0].rdp;
+        assert!(rdp.drives.contains(&'C') && rdp.tools_auto_connect);
+        b.prefs.profiles[0].rdp.tools_port = 2222;
+        w.sync(&mut b);
+        w.sync(&mut a);
+        let rdp = &a.prefs.profiles[0].rdp;
+        assert!(rdp.drives.contains(&'C') && !rdp.tools_auto_connect);
+        b.prefs.profiles[0].host = "other.example".into();
+        w.sync(&mut b);
+        w.sync(&mut a);
+        assert!(a.prefs.profiles[0].rdp.drives.is_empty());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   Bell,
+  Bot,
   ChartNoAxesCombined,
   Folder,
   Highlighter,
@@ -26,6 +27,7 @@ const icons = {
   highlighting: Highlighter,
   statistics: ChartNoAxesCombined,
   commands: SquareTerminal,
+  ai: Bot,
   about: Info,
 };
 const sessionIcons = {
@@ -35,7 +37,11 @@ const sessionIcons = {
   terminal: SquareTerminal,
   statistics: ChartNoAxesCombined,
 };
-const labels: Record<string, string> = { gateway: "Gateways", x11: "X11" };
+const labels: Record<string, string> = {
+  ai: "AI access",
+  gateway: "Gateways",
+  x11: "X11",
+};
 const sections = Object.keys(icons);
 export const sectionTitle = (name: string) =>
   labels[name] ?? name[0].toUpperCase() + name.slice(1);

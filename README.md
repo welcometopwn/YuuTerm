@@ -6,7 +6,8 @@
 
 <p align="center">
   A terminal and remote session manager for Windows.<br>
-  SSH and SFTP, RDP, VNC, Telnet, serial ports and local shells in one window.
+  SSH and SFTP, RDP, VNC, Telnet, serial ports and local shells in one window.<br>
+  With built-in WireGuard and optional AI chat.
 </p>
 
 <p align="center">
@@ -25,7 +26,8 @@
   splits and pop-out terminal windows.
 - **SSH** — Jump hosts, key files, Windows SSH agent support and X11 forwarding.
 - **SFTP** — A file browser that follows the shell's working directory,
-  queued transfers and remote file editing with upload on save.
+  queued transfers, drag and drop with Windows, file access as administrator
+  and remote file editing with upload on save.
 - **Remote desktops** — Full-screen RDP, view-only VNC and optional RDP tools
   for file transfers and PowerShell over OpenSSH.
 - **Terminal tools** — Output search, keyword highlighting, session logs
@@ -34,6 +36,17 @@
   mRemoteNG XML, plus encrypted backups of sessions and saved passwords.
 - **Sync** — The same sessions, commands and appearance on several PCs through
   encrypted files in a shared folder or on a WebDAV server.
+- **WireGuard** — Import a client configuration and send single sessions through
+  the tunnel, without a driver, administrator rights or changes to Windows
+  routes. SOCKS5 and HTTP proxies work too.
+- **AI chat** — Ask about a server beside your terminals. Works with Claude Code,
+  Codex, the OpenAI, Anthropic and Gemini APIs, local models and other OpenAI
+  compatible providers.
+- **MCP server** — Lets tools such as Claude Code, Codex or VS Code use your SSH
+  connections. Off by default.
+
+The chat and MCP tools only reach SSH sessions you share. Commands ask for
+approval by default.
 
 ## Screenshots
 

@@ -25,6 +25,7 @@ import {
 import { defaultHighlighting } from "./highlight-defaults";
 import { HighlightImport } from "./HighlightImport";
 import { TerminalPreview } from "./TerminalPreview";
+import { AiSettings } from "./AiAccess";
 import { CommandSettings } from "./CommandSettings";
 import { layoutProblems, layoutToSave, resolveLayout } from "./ssh-commands";
 import { WINDOWS_CATALOG } from "./windows-commands";
@@ -765,6 +766,17 @@ export function Appearance({
               catalog={WINDOWS_CATALOG}
             />
           )}
+        </div>
+        <div
+          role="tabpanel"
+          id="settings-panel-ai"
+          aria-labelledby="settings-tab-ai"
+          hidden={tab !== "ai"}
+        >
+          <AiSettings
+            value={behavior.ai_access}
+            onChange={(ai_access) => setBehavior({ ai_access })}
+          />
         </div>
         <div
           role="tabpanel"

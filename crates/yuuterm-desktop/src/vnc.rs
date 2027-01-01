@@ -439,6 +439,7 @@ pub async fn vnc_open(
     if profile.protocol != Protocol::Vnc {
         return Err("Bookmark is not VNC".into());
     }
+    crate::wireguard::require(&profile)?;
     profile.validate().map_err(str::to_owned)?;
     let trust = state
         .vnc

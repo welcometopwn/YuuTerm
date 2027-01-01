@@ -6,6 +6,7 @@ use crate::{
     ssh_gateways, ssh_options, webdav,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     io::Read,
@@ -20,6 +21,9 @@ use yuuterm_core::{
 
 const EXTENSION: &str = "ytsync";
 const MAX_FILES: usize = 64;
+const MAX_TOTAL: usize = 64 * 1024 * 1024;
+const REMOTE_CHANGED: &str =
+    "The sync files changed during review. Sync again to see the latest changes.";
 const KEEP_BACKUPS: usize = 10;
 const CHANGED: &str = "Sessions or settings changed since this preview. Sync again.";
 const FIXTURE_PASSPHRASE: &str = "synthetic sync phrase";
@@ -30,25 +34,80 @@ struct Local {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     webdav: Option<String>,
     credential: String,
+    #[serde(default)]
+    automatic: bool,
     last_sync: Option<u64>,
     state: State,
 }
 
 pub struct Draft {
+    automatic: bool,
     token: u64,
     snapshot: Vec<u8>,
-    documents: Vec<Document>,
+    files: SyncFiles,
     local: Local,
+}
+
+#[derive(Debug, Default)]
+struct SyncFiles {
+    documents: Vec<Document>,
+    versions: Vec<(String, [u8; 32], usize)>,
+}
+
+impl SyncFiles {
+    fn contains_device(&self, device: &str) -> bool {
+        self.documents.iter().any(|d| d.device == device)
+    }
+
+    fn published(&self, state: &State) -> bool {
+        self.documents
+            .iter()
+            .any(|d| d.device == state.device && d.records == state.records)
+    }
+
+    fn check_capacity(&self, target: &str, bytes: usize) -> Result<(), String> {
+        let mut count = 1;
+        let mut total = bytes;
+        for (name, _, size) in &self.versions {
+            if name != target {
+                count += 1;
+                total += size;
+            }
+        }
+        if count > MAX_FILES || total > MAX_TOTAL {
+            return Err(
+                "Sync storage would exceed 64 files or 64 MiB. Check the sync folder.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn verify(&self, store: &Store) -> Result<(), String> {
+        let names = store.list()?;
+        if names.iter().ne(self.versions.iter().map(|(name, ..)| name)) {
+            return Err(REMOTE_CHANGED.into());
+        }
+        for (name, expected, _) in &self.versions {
+            let actual: [u8; 32] = Sha256::digest(store.read(name)?).into();
+            if actual != *expected {
+                return Err(REMOTE_CHANGED.into());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
 pub struct Status {
+    automatic: bool,
     folder: String,
     webdav: bool,
     last_sync: Option<u64>,
 }
 #[derive(Serialize)]
 pub struct Preview {
+    review_required: bool,
+    missing_local: bool,
     token: u64,
     devices: Vec<String>,
     incoming: Vec<Change>,
@@ -57,6 +116,7 @@ pub struct Preview {
 }
 #[derive(Serialize)]
 pub struct Applied {
+    warning: Option<String>,
     prefs: Preferences,
     status: Status,
 }
@@ -155,6 +215,7 @@ fn random() -> Result<u64, String> {
 }
 fn status(local: &Local) -> Status {
     Status {
+        automatic: local.automatic && local.last_sync.is_some(),
         folder: local
             .webdav
             .clone()
@@ -179,6 +240,9 @@ fn sync_files(folder: &Path) -> Result<Vec<String>, String> {
             && let Some(name) = path.file_name().and_then(|n| n.to_str())
         {
             files.push(name.to_owned());
+            if files.len() > MAX_FILES {
+                return Err("The sync folder contains too many sync files".into());
+            }
         }
     }
     files.sort();
@@ -233,32 +297,43 @@ impl Store {
             Self::Webdav(client) => client.write(name, bytes),
         }
     }
-    fn documents(&self, secret: &Secret) -> Result<Vec<Document>, String> {
-        self.list()?
-            .iter()
-            .map(|name| {
-                let data = session_backup::open_sync(&self.read(name)?, secret).map_err(|_| {
-                    format!(
-                        "Cannot open “{name}”. The passphrase is wrong, or the file is damaged or still downloading."
-                    )
-                })?;
-                sync::parse(&data)
-            })
-            .collect()
+    fn documents(&self, secret: &Secret) -> Result<SyncFiles, String> {
+        let mut versions = Vec::new();
+        let mut documents = Vec::new();
+        let mut total = 0;
+        for name in self.list()? {
+            let bytes = self.read(&name)?;
+            total += bytes.len();
+            if total > MAX_TOTAL {
+                return Err("The combined sync files exceed 64 MiB.".into());
+            }
+            let data = session_backup::open_sync(&bytes, secret).map_err(|_| {
+                format!("Cannot open “{name}”. The passphrase is wrong, or the file is damaged or still downloading.")
+            })?;
+            let document = sync::parse(&data)?;
+            if !name.eq_ignore_ascii_case(&format!("yuuterm-{}.{EXTENSION}", document.device)) {
+                return Err(format!(
+                    "Unexpected sync file “{name}”. Check for renamed files or conflicting copies."
+                ));
+            }
+            versions.push((name, Sha256::digest(&bytes).into(), bytes.len()));
+            documents.push(document);
+        }
+        Ok(SyncFiles {
+            documents,
+            versions,
+        })
     }
 }
 
 fn publish(
     store: &Store,
     state: &State,
-    documents: &[Document],
+    files: &SyncFiles,
     secret: &Secret,
     name: &str,
 ) -> Result<(), String> {
-    if documents
-        .iter()
-        .any(|d| d.device == state.device && d.records == state.records)
-    {
+    if files.published(state) {
         return Ok(());
     }
     let document = Document {
@@ -269,11 +344,13 @@ fn publish(
     };
     let data = serde_json::to_vec(&document).map_err(|_| "Cannot encode sync data")?;
     let bytes = session_backup::seal_sync(data, secret)?;
-    store
-        .write(&format!("yuuterm-{}.{EXTENSION}", state.device), &bytes)
-        .map_err(|e| {
-            format!("Changes were applied on this PC but not sent to the others. Sync again later. ({e})")
-        })
+    let target = format!("yuuterm-{}.{EXTENSION}", state.device);
+    files.check_capacity(&target, bytes.len())?;
+    store.write(&target, &bytes).map_err(|e| {
+        format!(
+            "Changes were applied on this PC but not sent to the others. Sync again later. ({e})"
+        )
+    })
 }
 
 fn busy() -> Result<tokio::sync::MutexGuard<'static, ()>, String> {
@@ -289,6 +366,26 @@ pub async fn sync_status(window: WebviewWindow) -> Result<Option<Status>, String
     tauri::async_runtime::spawn_blocking(move || {
         let place = Place::find(&app.state::<Backend>())?;
         Ok(place.load()?.as_ref().map(status))
+    })
+    .await
+    .map_err(|_| "Sync worker stopped")?
+}
+
+#[tauri::command]
+pub async fn sync_set_automatic(window: WebviewWindow, enabled: bool) -> Result<Status, String> {
+    main_only(&window)?;
+    let _guard = busy()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = window.state::<Backend>();
+        let place = Place::find(&state)?;
+        let mut local = place.load()?.ok_or("Sync is not set up")?;
+        if enabled && local.last_sync.is_none() {
+            return Err("Finish the first sync manually before enabling automatic sync.".into());
+        }
+        local.automatic = enabled;
+        place.save(&local)?;
+        *lock(&state.pending_sync)? = None;
+        Ok(status(&local))
     })
     .await
     .map_err(|_| "Sync worker stopped")?
@@ -392,6 +489,7 @@ pub async fn sync_setup(
             folder,
             webdav,
             credential: identity.as_local_metadata().into(),
+            automatic: false,
             last_sync: None,
             state: State {
                 device: format!("{:016x}", random()?),
@@ -470,7 +568,18 @@ fn fixture_folder(place: &Place) -> Result<PathBuf, String> {
     publish(
         &Store::Folder(folder.clone()),
         &merged.state,
-        &[],
+        &SyncFiles::default(),
+        &Secret::new(FIXTURE_PASSPHRASE.into())?,
+        "EXAMPLE-PC",
+    )?;
+    let peer = folder.with_file_name("sync-peer");
+    std::fs::create_dir_all(&peer).map_err(|_| "Cannot create the fixture peer")?;
+    prefs.profiles[0].name = "Studio NAS".into();
+    let changed = sync::merge(&prefs, &merged.state, &[], now(), random, None)?;
+    publish(
+        &Store::Folder(peer),
+        &changed.state,
+        &SyncFiles::default(),
         &Secret::new(FIXTURE_PASSPHRASE.into())?,
         "EXAMPLE-PC",
     )?;
@@ -478,7 +587,10 @@ fn fixture_folder(place: &Place) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub async fn sync_preview(window: WebviewWindow) -> Result<Preview, String> {
+pub async fn sync_preview(
+    window: WebviewWindow,
+    automatic: Option<bool>,
+) -> Result<Preview, String> {
     main_only(&window)?;
     let _guard = busy()?;
     let app = window.app_handle().clone();
@@ -487,9 +599,14 @@ pub async fn sync_preview(window: WebviewWindow) -> Result<Preview, String> {
         *lock(&state.pending_sync)? = None;
         let place = Place::find(&state)?;
         let local = place.load()?.ok_or("Sync is not set up")?;
-        let documents = Store::open(&local)?.documents(&place.secret(&local)?)?;
+        let automatic = automatic.unwrap_or(false);
+        if automatic && !status(&local).automatic {
+            return Err("Automatic sync is off.".into());
+        }
+        let files = Store::open(&local)?.documents(&place.secret(&local)?)?;
+        let documents = &files.documents;
         let prefs = lock(&state.config)?.prefs.clone();
-        let merged = sync::merge(&prefs, &local.state, &documents, now(), random, None)?;
+        let merged = sync::merge(&prefs, &local.state, documents, now(), random, None)?;
         let token = state
             .next_edit
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -498,13 +615,21 @@ pub async fn sync_preview(window: WebviewWindow) -> Result<Preview, String> {
             .filter(|d| d.device != local.state.device)
             .map(|d| d.name.clone())
             .collect();
-        *lock(&state.pending_sync)? = Some(Draft {
-            token,
-            snapshot: snapshot(&prefs)?,
-            documents,
-            local,
-        });
+        let missing_local =
+            local.last_sync.is_some() && !files.contains_device(&local.state.device);
+        let review_required = automatic && (missing_local || needs_review(&prefs, &merged));
+        if !review_required {
+            *lock(&state.pending_sync)? = Some(Draft {
+                automatic,
+                token,
+                snapshot: snapshot(&prefs)?,
+                files,
+                local,
+            });
+        }
         Ok(Preview {
+            review_required,
+            missing_local,
             token,
             devices: devices.into_iter().collect(),
             incoming: merged.incoming,
@@ -514,6 +639,45 @@ pub async fn sync_preview(window: WebviewWindow) -> Result<Preview, String> {
     })
     .await
     .map_err(|_| "Sync worker stopped")?
+}
+
+// Do not resolve a conflict, propagate a deletion or silently redirect an
+// existing connection. Commands and behavior changes need a deliberate review.
+fn needs_review(current: &Preferences, merged: &sync::Merged) -> bool {
+    !merged.conflicts.is_empty()
+        || merged
+            .incoming
+            .iter()
+            .chain(&merged.outgoing)
+            .any(|c| c.action == sync::Action::Removed)
+        || merged.incoming.iter().any(|c| {
+            matches!(
+                c.key.as_str(),
+                "setting:ssh_commands" | "setting:rdp_commands" | "setting:behavior"
+            )
+        })
+        || merged.prefs.profiles.iter().any(|new| {
+            let Some(old) = current.profiles.iter().find(|p| p.id == new.id) else {
+                return new.wireguard.is_some()
+                    || new
+                        .proxy
+                        .as_ref()
+                        .is_some_and(|p| p.kind == yuuterm_core::ProxyKind::Vpn);
+            };
+            let mut candidate = new.clone();
+            !profile_commands::carry_credentials(old, &mut candidate).is_empty()
+                || sync::added_access(old, new).is_some()
+                || old.proxy != candidate.proxy
+                || old.wireguard != candidate.wireguard
+                || old.gateways != candidate.gateways
+                || old.ssh.auth != candidate.ssh.auth
+                || old.ssh.config_host != candidate.ssh.config_host
+                || old.ssh.identity_fingerprint != candidate.ssh.identity_fingerprint
+                || old.ssh.x11_forward != candidate.ssh.x11_forward
+                || old.rdp.tools_username != candidate.rdp.tools_username
+                || old.rdp.tools_sign_in != candidate.rdp.tools_sign_in
+                || old.rdp.tools_port != candidate.rdp.tools_port
+        })
 }
 
 fn removed(current: &Preferences, merged: &Preferences) -> Vec<yuuterm_core::Profile> {
@@ -535,8 +699,7 @@ pub async fn sync_apply(
     let _guard = busy()?;
     let state = window.state::<Backend>();
     let draft = lock(&state.pending_sync)?
-        .take()
-        .filter(|d| d.token == token)
+        .take_if(|d| d.token == token)
         .ok_or("Sync preview expired; sync again")?;
     let current = lock(&state.config)?.prefs.clone();
     if snapshot(&current)? != draft.snapshot {
@@ -545,11 +708,14 @@ pub async fn sync_apply(
     let mut merged = sync::merge(
         &current,
         &draft.local.state,
-        &draft.documents,
+        &draft.files.documents,
         now(),
         random,
         Some(&theirs),
     )?;
+    if draft.automatic && needs_review(&current, &merged) {
+        return Err("Review the changes in Sync.".into());
+    }
     let gone = removed(&current, &merged.prefs);
     let ids: Vec<u64> = gone.iter().map(|p| p.id).collect();
     if !ids.is_empty() {
@@ -562,6 +728,16 @@ pub async fn sync_apply(
         let mut local = draft.local;
         let secret = place.secret(&local)?;
         let store = Store::open(&local)?;
+        // Check the encrypted bytes again before committing changes. An idle
+        // automatic poll does not need a second download from WebDAV.
+        if !draft.automatic
+            || merged.state != local.state
+            || !merged.incoming.is_empty()
+            || !merged.outgoing.is_empty()
+            || !draft.files.published(&merged.state)
+        {
+            draft.files.verify(&store)?;
+        }
         let mut forget = Vec::new();
         for new in &mut merged.prefs.profiles {
             if let Some(old) = current.profiles.iter().find(|p| p.id == new.id)
@@ -585,6 +761,7 @@ pub async fn sync_apply(
                 state
                     .engine
                     .set_options(ssh_options(&merged.prefs.behavior));
+                credentials::dialog::apply_theme(&merged.prefs);
                 c.prefs = merged.prefs.clone();
             }
         }
@@ -594,13 +771,24 @@ pub async fn sync_apply(
         for old in &gone {
             ssh_gateways::forget_passwords(old);
         }
-        local.state = merged.state;
-        place.save(&local)?;
-        let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
-        publish(&store, &local.state, &draft.documents, &secret, &name)?;
-        local.last_sync = Some(now());
-        place.save(&local)?;
+        // The local commit already succeeded. Return the new preferences even
+        // when publishing fails so the UI cannot overwrite them with stale data.
+        let delivery = (|| -> Result<(), String> {
+            if local.state != merged.state {
+                local.state = merged.state;
+                place.save(&local)?;
+            }
+            let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
+            publish(&store, &local.state, &draft.files, &secret, &name)?;
+            let previous = local.last_sync.replace(now());
+            if let Err(error) = place.save(&local) {
+                local.last_sync = previous;
+                return Err(error);
+            }
+            Ok(())
+        })();
         Ok(Applied {
+            warning: delivery.err(),
             prefs: merged.prefs,
             status: status(&local),
         })
@@ -669,22 +857,118 @@ mod tests {
         prefs
     }
 
+    fn merge_from_peer(base: &State, here: &Preferences, there: &Preferences) -> sync::Merged {
+        let remote = State {
+            device: "b".into(),
+            ..base.clone()
+        };
+        let changed = sync::merge(there, &remote, &[], now() + 100, random, None).unwrap();
+        let document = Document {
+            version: sync::VERSION,
+            device: remote.device,
+            name: "B".into(),
+            records: changed.state.records,
+        };
+        sync::merge(here, base, &[document], now() + 200, random, None).unwrap()
+    }
+
+    fn review_after_edit(
+        initial: &Preferences,
+        edit: impl FnOnce(&mut yuuterm_core::Profile),
+    ) -> bool {
+        let mut other = initial.clone();
+        edit(&mut other.profiles[0]);
+        let merged = merge_from_peer(&state("a", initial), initial, &other);
+        let review = needs_review(initial, &merged);
+        assert_eq!(merged.incoming[0].name.starts_with("Enable "), review);
+        review
+    }
+
+    #[test]
+    fn automatic_sync_reviews_new_remote_access() {
+        use yuuterm_core::Protocol;
+        let mut initial = prefs();
+        initial.profiles[0].protocol = Protocol::Rdp;
+        initial.profiles[0].port = 3389;
+        initial.profiles[0].rdp.clipboard = false;
+        assert!(review_after_edit(&initial, |p| p.rdp.clipboard = true));
+        initial.profiles[0].protocol = Protocol::Vnc;
+        initial.profiles[0].port = 5900;
+        initial.profiles[0].vnc.clipboard = false;
+        initial.profiles[0].vnc.view_only = true;
+        assert!(review_after_edit(&initial, |p| p.vnc.clipboard = true));
+        assert!(review_after_edit(&initial, |p| p.vnc.view_only = false));
+        initial.profiles[0].vnc.view_only = false;
+        initial.profiles[0].vnc.clipboard = true;
+        assert!(!review_after_edit(&initial, |p| {
+            p.vnc.view_only = true;
+            p.vnc.clipboard = false;
+        }));
+    }
+
+    #[test]
+    fn automatic_sync_allows_renames_and_themes_but_stops_before_sensitive_changes() {
+        let initial = prefs();
+        let base = state("a", &initial);
+        let check = |here: &Preferences, there: &Preferences| {
+            needs_review(here, &merge_from_peer(&base, here, there))
+        };
+        let mut other = initial.clone();
+        other.profiles[0].name = "Studio".into();
+        other.theme = "nord".into();
+        assert!(!check(&initial, &other));
+        let mut mine = initial.clone();
+        mine.profiles[0].name = "Home".into();
+        assert!(check(&mine, &other));
+        other.profiles[0].host = "new.example.test".into();
+        assert!(check(&initial, &other));
+        other.profiles.clear();
+        assert!(check(&initial, &other));
+        assert!(check(&other, &initial));
+        let mut behavior = initial.clone();
+        behavior.behavior.paste_confirm = !behavior.behavior.paste_confirm;
+        assert!(check(&initial, &behavior));
+    }
+
     #[test]
     fn files_are_encrypted_per_device_and_a_bad_file_stops_the_sync() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::Folder(dir.path().into());
         let pass = secret("fictional sync phrase");
         for device in ["a", "b"] {
-            publish(&store, &state(device, &prefs()), &[], &pass, "PC").unwrap();
+            publish(
+                &store,
+                &state(device, &prefs()),
+                &SyncFiles::default(),
+                &pass,
+                "PC",
+            )
+            .unwrap();
         }
         std::fs::write(dir.path().join("notes.txt"), "unrelated").unwrap();
-        assert_eq!(store.documents(&pass).unwrap().len(), 2);
+
+        let original = store.documents(&pass).unwrap();
+        assert_eq!(original.documents.len(), 2);
+        assert!(original.contains_device("b"));
+        assert!(!original.contains_device("missing"));
+        original.verify(&store).unwrap();
         let file = dir.path().join("yuuterm-a.ytsync");
+        let copy = dir.path().join("yuuterm-a-conflict.ytsync");
+        std::fs::copy(&file, &copy).unwrap();
+        assert_eq!(original.verify(&store).unwrap_err(), REMOTE_CHANGED);
+        assert!(
+            store
+                .documents(&pass)
+                .unwrap_err()
+                .contains("conflicting copies")
+        );
+        std::fs::remove_file(copy).unwrap();
         let bytes = std::fs::read(&file).unwrap();
         assert!(!bytes.windows(12).any(|w| w == b"example.test"));
         assert!(store.documents(&secret("another sync phrase")).is_err());
         assert!(!session_backup::has_header(&bytes));
         std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+        assert_eq!(original.verify(&store).unwrap_err(), REMOTE_CHANGED);
         assert!(
             store
                 .documents(&pass)
@@ -694,12 +978,29 @@ mod tests {
     }
 
     #[test]
+    fn storage_limits_count_replacements_only_once() {
+        let files = SyncFiles {
+            versions: (0..MAX_FILES)
+                .map(|i| (i.to_string(), [0; 32], MAX_TOTAL / MAX_FILES))
+                .collect(),
+            ..Default::default()
+        };
+        assert!(files.check_capacity("0", MAX_TOTAL / MAX_FILES).is_ok());
+        assert!(
+            files
+                .check_capacity("0", MAX_TOTAL / MAX_FILES + 1)
+                .is_err()
+        );
+        assert!(files.check_capacity("extra", 1).is_err());
+    }
+
+    #[test]
     fn an_unchanged_state_is_not_written_again() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::Folder(dir.path().into());
         let pass = secret("fictional sync phrase");
         let state = state("a", &prefs());
-        publish(&store, &state, &[], &pass, "PC").unwrap();
+        publish(&store, &state, &SyncFiles::default(), &pass, "PC").unwrap();
         let file = dir.path().join("yuuterm-a.ytsync");
         let before = std::fs::read(&file).unwrap();
         let documents = store.documents(&pass).unwrap();
@@ -717,7 +1018,14 @@ mod tests {
             unreachable!()
         };
         client.create().unwrap();
-        publish(&store, &state("a", &prefs()), &[], &pass, "PC").unwrap();
+        publish(
+            &store,
+            &state("a", &prefs()),
+            &SyncFiles::default(),
+            &pass,
+            "PC",
+        )
+        .unwrap();
         let documents = store.documents(&pass).unwrap();
         let empty = State {
             device: "b".into(),
@@ -726,7 +1034,7 @@ mod tests {
         let merged = sync::merge(
             &Preferences::fresh(),
             &empty,
-            &documents,
+            &documents.documents,
             now(),
             random,
             None,
@@ -735,6 +1043,7 @@ mod tests {
         assert_eq!(merged.prefs.profiles[0].name, "Office");
         publish(&store, &merged.state, &documents, &pass, "PC").unwrap();
         assert_eq!(store.list().unwrap().len(), 2);
+        assert_eq!(documents.verify(&store).unwrap_err(), REMOTE_CHANGED);
         let files = server.files.lock().unwrap();
         for bytes in files.as_ref().unwrap().values() {
             assert!(!bytes.windows(12).any(|w| w == b"example.test"));
@@ -747,6 +1056,14 @@ mod tests {
         let local: Local = serde_json::from_str(old).unwrap();
         assert!(local.webdav.is_none());
         assert!(!status(&local).webdav);
+        assert!(!status(&local).automatic);
+        let mut local = local;
+        local.automatic = true;
+        assert!(!status(&local).automatic);
+        local.last_sync = Some(123);
+        assert!(status(&local).automatic);
+        let restored: Local = serde_json::from_slice(&serde_json::to_vec(&local).unwrap()).unwrap();
+        assert!(status(&restored).automatic);
     }
 
     #[test]

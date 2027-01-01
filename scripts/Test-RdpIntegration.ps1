@@ -5,7 +5,8 @@ Push-Location $root
 $process = $null
 $savedPath = $env:PATH
 $env:PATH = "$env:USERPROFILE/.cargo/bin;$env:PATH"
-$names = @('YUUTERM_RDP_PROBE', 'YUUTERM_RDP_PROBE_REPORT', 'YUUTERM_RDP_PROBE_CAPTURE')
+$names = @('YUUTERM_RDP_PROBE', 'YUUTERM_RDP_PROBE_REPORT', 'YUUTERM_RDP_PROBE_CAPTURE',
+    'APPDATA', 'LOCALAPPDATA', 'WEBVIEW2_USER_DATA_FOLDER')
 $saved = @{}
 foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 try {
@@ -15,6 +16,10 @@ try {
     }
     $folder = Join-Path $root ('target/rdp-events-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
     New-Item -ItemType Directory -Path $folder | Out-Null
+    # Give the probe its own single-instance lock even when YuuTerm is running.
+    $env:APPDATA = Join-Path $folder 'AppData'
+    $env:LOCALAPPDATA = Join-Path $folder 'LocalAppData'
+    $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $folder 'WebView'
     $env:YUUTERM_RDP_PROBE = '1'
     $env:YUUTERM_RDP_PROBE_REPORT = Join-Path $folder 'report.json'
     $env:YUUTERM_RDP_PROBE_CAPTURE = Join-Path $folder 'native.png'

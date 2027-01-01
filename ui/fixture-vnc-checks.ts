@@ -223,7 +223,7 @@ export async function checkVncFixture() {
       if (
         !document
           .querySelector("dialog[open]")!
-          .textContent?.includes("Remember me")
+          .textContent?.includes("Remember on this computer")
       )
         throw Error("VNC editor does not explain optional storage");
       await invoke("capture_still", { name: "vnc-passwords" });

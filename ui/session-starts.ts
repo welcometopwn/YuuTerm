@@ -45,6 +45,7 @@ export function changesRdpTarget(before: Profile | undefined, after: Profile) {
       before.host !== after.host ||
       before.port !== after.port ||
       before.username !== after.username ||
+      before.wireguard !== after.wireguard ||
       JSON.stringify(before.proxy ?? null) !==
         JSON.stringify(after.proxy ?? null) ||
       JSON.stringify(before.gateways ?? []) !==

@@ -1,0 +1,22 @@
+#include <windows.h>
+
+// The frames sit behind borderless, single-line native edits.
+301 DIALOGEX 0, 0, 252, 92
+STYLE DS_SETFONT | DS_NOIDLEMSG | WS_POPUP
+FONT 9, "Segoe UI", 400, 0, 1
+BEGIN
+    LTEXT "", 101, 9, 7, 234, 11, SS_NOPREFIX | SS_ENDELLIPSIS
+    LTEXT "", 102, 9, 20, 300, 12, SS_NOPREFIX | SS_EDITCONTROL
+    LTEXT "&User name", 103, 9, 41, 58, 12
+    EDITTEXT 104, 68, 36, 241, 19, NOT WS_BORDER | ES_AUTOHSCROLL
+    CONTROL "Your password (sudo)", 105, "Button", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 9, 47, 145, 15
+    CONTROL "Root password (su)", 106, "Button", BS_AUTORADIOBUTTON, 159, 47, 150, 15
+    LTEXT "&Password", 107, 9, 41, 58, 12, WS_GROUP
+    EDITTEXT 108, 9, 36, 236, 19, NOT WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD
+    CONTROL "&Remember on this computer", 110, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 9, 60, 230, 14
+    LTEXT "", 111, 9, 33, 300, 12, SS_NOPREFIX
+    DEFPUSHBUTTON "Sign in", IDOK, 250, 36, 59, 19
+    PUSHBUTTON "Cancel", IDCANCEL, 245, 3, 64, 17
+    CONTROL "", 112, "Static", SS_OWNERDRAW | SS_NOTIFY | WS_CLIPSIBLINGS, 68, 36, 241, 19
+    CONTROL "", 113, "Static", SS_OWNERDRAW | SS_NOTIFY | WS_CLIPSIBLINGS, 9, 36, 300, 19
+END

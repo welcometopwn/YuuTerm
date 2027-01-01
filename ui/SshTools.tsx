@@ -474,8 +474,20 @@ function Storage({
   const [elapsed, setElapsed] = useState(0);
   const [reload, setReload] = useState(0);
   const request = useRef(0);
+  const measured = useRef(new Map<string, FolderSizes>());
+  useEffect(() => {
+    measured.current.clear();
+  }, [id]);
   useEffect(() => {
     const mine = ++request.current;
+    const known = measured.current.get(path);
+    if (known) {
+      setResult(known);
+      setProblem("");
+      setLoading(false);
+      void invoke("ssh_folder_sizes_cancel", { id }).catch(() => {});
+      return;
+    }
     setLoading(true);
     setProblem("");
     setElapsed(0);
@@ -486,7 +498,11 @@ function Storage({
     );
     void invoke<FolderSizes>("ssh_folder_sizes", { id, path })
       .then((r) => {
-        if (mine === request.current) setResult(r);
+        if (mine !== request.current) return;
+        if (measured.current.size >= 32)
+          measured.current.delete(measured.current.keys().next().value!);
+        measured.current.set(path, r);
+        setResult(r);
       })
       .catch((e) => {
         if (mine !== request.current) return;
@@ -542,7 +558,10 @@ function Storage({
           title="Refresh"
           aria-label="Refresh folder sizes"
           disabled={loading}
-          onClick={() => setReload((n) => n + 1)}
+          onClick={() => {
+            measured.current.delete(path);
+            setReload((n) => n + 1);
+          }}
         >
           <RefreshCw size={13} />
         </button>
